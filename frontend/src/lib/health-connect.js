@@ -12,6 +12,7 @@ import { readingsOf, readingAt, cleanTime } from './weigh-ins.js'
 import { EXIDX } from './exercises.js'
 import { activeKcal, bodyKgFor } from './active-energy.js'
 import { workoutSegments } from './health-segments.js'
+import { workoutHrSamples } from './heart-rate.js'
 
 const LB_PER_KG = 2.2046226218
 // Health Connect refuses a title or notes over 1000 characters (ExerciseSessionRecord).
@@ -136,7 +137,7 @@ function sessionNotes(w, opts) {
  * its start) is left out rather than given made-up times: Health Connect needs both. So is one the
  * stores would refuse (see EPOCH_MS above): before 2001, ahead of the clock, longer than a week.
  */
-export function sessionRecord(w, { unit, nameOf, speedUnit, kg = null, segments = false, customEx = [], now = Date.now() }) {
+export function sessionRecord(w, { unit, nameOf, speedUnit, kg = null, segments = false, heartRate = false, hrSamples = null, customEx = [], now = Date.now() }) {
   const start = Number(w?.start), end = Number(w?.end)
   if (!w?.id || !healthTime(start, now) || !healthTime(end, now) || !(end > start) || end - start > MAX_SESSION_MS) return null
   const long = end - start > ENERGY_SPAN_MS
@@ -149,7 +150,7 @@ export function sessionRecord(w, { unit, nameOf, speedUnit, kg = null, segments 
   }
   // The estimated active energy (lib/active-energy.js), only when the hub lets openGym write it:
   // `kg` is then the body weight to work it out with.
-  // A workout longer than a day: no calories (nor segments), see ENERGY_SPAN_MS.
+  // A workout longer than a day: no calories (nor segments or heart rate), see ENERGY_SPAN_MS.
   const kcal = kg > 0 && !long ? activeKcal(w, kg) : null
   if (Number.isFinite(kcal) && kcal > 0 && kcal <= MAX_KCAL) rec.kcal = kcal
   // Health Connect (Android) takes the sets as segments of a strength session (lib/health-segments.js).
@@ -157,6 +158,13 @@ export function sessionRecord(w, { unit, nameOf, speedUnit, kg = null, segments 
   if (segments && !long && rec.type === 'strength_training') {
     const seg = workoutSegments(w, customEx)
     if (seg.length) rec.segments = seg
+  }
+  // Health Connect (Android, #1370): per-minute heart rate over the session's exact start and end,
+  // written as a HeartRateRecord beside the session so other apps (Samsung Health, Vitality...)
+  // see heart rate linked to the workout. Only when WRITE_HEART_RATE is granted, and not over 24 h.
+  if (heartRate && !long) {
+    const hr = workoutHrSamples(w, hrSamples)
+    if (hr.length) rec.hr = hr
   }
   return rec
 }
@@ -198,13 +206,14 @@ function localMorning(iso) {
 export const isImportedWorkout = w => w?.src === 'import' || /^iw[0-9a-z]+$/.test(String(w?.id || ''))
 
 /** Everything the state has to give Health Connect: { sessions, weights }. */
-export function healthRecords(S, { nameOf, speedUnit, kcal = false, segments = false, now = Date.now() }) {
+export function healthRecords(S, { nameOf, speedUnit, kcal = false, segments = false, heartRate = false, hrSamples = null, now = Date.now() }) {
   const unit = S?.unit === 'lb' ? 'lb' : 'kg'
   // `kcal`: the hub allows active energy, so every session carries its estimate. A change of that
   // permission changes the records, so the next sync writes them all again, with or without.
+  // `heartRate`: Health Connect allows writing heart rate, so sessions with readings carry them.
   return {
     sessions: (S?.workouts || []).filter(w => !isImportedWorkout(w))
-      .map(w => sessionRecord(w, { unit, nameOf, speedUnit, kg: kcal ? bodyKgFor(S, w) : null, segments, customEx: S?.customEx, now })).filter(Boolean),
+      .map(w => sessionRecord(w, { unit, nameOf, speedUnit, kg: kcal ? bodyKgFor(S, w) : null, segments, heartRate, hrSamples: hrSamples?.[w.id] || null, customEx: S?.customEx, now })).filter(Boolean),
     // A weigh-in read from the hub (`src`, lib/health-read.js) is already there: never written back.
     // Every weigh-in of a day with several (lib/weigh-ins.js), each at its own time.
     weights: (S?.bodyweight || []).flatMap(b => (Array.isArray(b?.ins)

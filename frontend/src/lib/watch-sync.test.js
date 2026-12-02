@@ -341,3 +341,47 @@ describe('the birth year for the watch zones', () => {
     expect(watchExtras({ birthYear: y - 38 }, off)).not.toHaveProperty('birthYear')
   })
 })
+
+describe('session heart rate from the watch (#1370)', () => {
+  it('phoneClock shifts workoutHr sample timestamps onto the phone clock', async () => {
+    const { phoneClock } = await import('./watch-sync.js')
+    const shifted = phoneClock({ type: 'workoutHr', at: 5000, off: 1000, samples: [[2000, 120], [3000, 140]] })
+    expect(shifted.at).toBe(4000)
+    expect(shifted.samples).toEqual([[1000, 120], [2000, 140]])
+  })
+
+  it('applyEvents delivers workoutHr to appHandlers for active and saved workouts', () => {
+    const S = { active: null, workouts: [{ id: 'w-old', entries: [] }] }
+    const workoutHr = vi.fn()
+    bindWatchAppActions({ start: vi.fn(), patchSet: vi.fn(), workoutHr })
+    const ev = { id: 'whr1', type: 'workoutHr', wid: 'w-old', at: 5000, off: 1000, hr: { avg: 132, max: 160, n: 60 }, samples: [[2000, 125], [62000, 140], [70000, 5]] }
+    expect(applyEvents([ev], () => ({ S }))).toEqual(['whr1'])
+    expect(workoutHr).toHaveBeenCalledWith({
+      wid: 'w-old',
+      hr: { avg: 132, max: 160, src: 'watch', n: 60 },
+      samples: [[1000, 125], [61000, 140]],
+      n: 60,
+    })
+  })
+
+  it('patchWorkoutHrIn updates active or saved workout, beats hc, and keeps fuller watch HR', async () => {
+    const { patchWorkoutHrIn } = await import('./watch-sync.js')
+    const stamp = vi.fn()
+    const s = {
+      active: { id: 'a1', entries: [] },
+      workouts: [{ id: 'w1', hr: { avg: 120, max: 130, src: 'hc', n: 50 }, entries: [] }],
+    }
+    expect(patchWorkoutHrIn(s, 'a1', { avg: 135, max: 162, n: 45 }, stamp)).toBe(true)
+    expect(s.active.hr).toEqual({ avg: 135, max: 162, src: 'watch', n: 45 })
+    expect(stamp).not.toHaveBeenCalled()
+    // Beats Health Connect on a saved workout and stamps it.
+    expect(patchWorkoutHrIn(s, 'w1', { avg: 140, max: 170, n: 30 }, stamp)).toBe(true)
+    expect(s.workouts[0].hr).toEqual({ avg: 140, max: 170, src: 'watch', n: 30 })
+    expect(stamp).toHaveBeenCalledTimes(1)
+    // Shorter or duplicate watch reading does not overwrite or re-stamp.
+    expect(patchWorkoutHrIn(s, 'w1', { avg: 125, max: 150, n: 10 }, stamp)).toBe(false)
+    expect(patchWorkoutHrIn(s, 'w1', { avg: 140, max: 170, n: 30 }, stamp)).toBe(false)
+    expect(s.workouts[0].hr.avg).toBe(140)
+    expect(stamp).toHaveBeenCalledTimes(1)
+  })
+})

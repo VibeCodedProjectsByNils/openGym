@@ -281,6 +281,55 @@ object SessionCore {
         if (restHr != null) put("restHr", buildJsonObject { put("avg", restHr.first); put("max", restHr.second) })
     }
 
+    /**
+     * Downsamples raw `(ms, bpm)` heart-rate readings inside `[from, to]` to one averaged point per
+     * minute, oldest first (capped at 24 h + 1). Matches lib/heart-rate.js minuteHrSamples.
+     */
+    fun minuteHr(readings: List<Pair<Long, Int>>, from: Long, to: Long): List<Pair<Long, Int>> {
+        if (to < from) return emptyList()
+        val all = readings.filter { it.first in from..to && it.second in 25..250 }.sortedBy { it.first }
+        if (all.isEmpty()) return emptyList()
+        val out = mutableListOf<Pair<Long, Int>>()
+        val maxSamples = 24 * 60 + 1
+        var bucket = -1L
+        var sumT = 0.0
+        var sumBpm = 0.0
+        var n = 0
+        fun flush() {
+            if (n == 0 || out.size >= maxSamples) return
+            val t = Math.round(sumT / n).coerceIn(from, to)
+            val bpm = Math.round(sumBpm / n).toInt()
+            if (out.isNotEmpty() && out.last().first == t) {
+                out[out.lastIndex] = t to Math.round((out.last().second + bpm) / 2.0).toInt()
+            } else {
+                out += t to bpm
+            }
+        }
+        for ((t, bpm) in all) {
+            val b = (t - from) / 60_000L
+            if (b != bucket) {
+                flush()
+                bucket = b; sumT = t.toDouble(); sumBpm = bpm.toDouble(); n = 1
+            } else {
+                sumT += t; sumBpm += bpm; n++
+            }
+        }
+        flush()
+        return out
+    }
+
+    /**
+     * Session-wide heart rate and per-minute `[ms, bpm]` samples sent when a workout ends (#1370),
+     * so the phone shows the watch's session HR and writes a matching HeartRateRecord to Health
+     * Connect. Older phone builds ignore and acknowledge it without error.
+     */
+    fun workoutHrEvent(wid: String, at: Long, id: String, hr: Pair<Int, Int>, count: Int,
+                       samples: List<Pair<Long, Int>>): Event = buildJsonObject {
+        put("id", id); put("type", "workoutHr"); put("wid", wid); put("at", at)
+        put("hr", buildJsonObject { put("avg", hr.first); put("max", hr.second); put("n", count) })
+        put("samples", JsonArray(samples.map { JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second))) }))
+    }
+
     /** A set passed over here: not done, the next one comes up. */
     fun skip(s0: SessionState, ei: Int, si: Int): SessionState {
         val e = s0.workout?.entries?.getOrNull(ei) ?: return s0

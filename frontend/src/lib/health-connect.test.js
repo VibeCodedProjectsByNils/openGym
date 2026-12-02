@@ -278,3 +278,31 @@ describe('imported workouts and the health hub (#881)', async () => {
     expect(plan.remove.sessions).toEqual(['opengym-w-iwabc'])
   })
 })
+
+describe('heart rate beside workouts (#1370)', () => {
+  it('attaches per-minute hr samples only when heartRate is allowed and the workout has HR', () => {
+    const w = workout([strength], { hr: { avg: 132, max: 158, src: 'hc', n: 60 } })
+    const raw = [[at(18, 0), 115], [at(18, 1), 134], [at(18, 2), 148]]
+    expect(sessionRecord(w, { unit: 'kg', nameOf, heartRate: false, hrSamples: raw })).not.toHaveProperty('hr')
+    expect(sessionRecord(workout([strength]), { unit: 'kg', nameOf, heartRate: true })).not.toHaveProperty('hr')
+    const rec = sessionRecord(w, { unit: 'kg', nameOf, heartRate: true, hrSamples: raw })
+    expect(rec.hr).toEqual(raw)
+    expect(recordKey(rec)).not.toBe(recordKey(sessionRecord(w, { unit: 'kg', nameOf, heartRate: false })))
+  })
+
+  it('healthRecords maps per-workout cached hrSamples and triggers rewrite when HR arrives', () => {
+    const S = { unit: 'kg', workouts: [workout([strength])], bodyweight: [] }
+    const first = healthRecords(S, { nameOf, heartRate: true })
+    expect(first.sessions[0]).not.toHaveProperty('hr')
+    const p1 = planSync(first, {})
+    const hrSamples = { w1: { src: 'watch', samples: [[at(18, 0), 120], [at(18, 1), 140]] } }
+    const second = healthRecords(S, { nameOf, heartRate: true, hrSamples })
+    expect(second.sessions[0].hr).toEqual([[at(18, 0), 120], [at(18, 1), 140]])
+    expect(planSync(second, p1.written).sessions.map(s => s.id)).toEqual(['opengym-w-w1'])
+  })
+
+  it('AndroidManifest declares WRITE_HEART_RATE', () => {
+    const manifest = readFileSync(new URL('../../android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8')
+    expect(manifest).toMatch(/android\.permission\.health\.WRITE_HEART_RATE/)
+  })
+})

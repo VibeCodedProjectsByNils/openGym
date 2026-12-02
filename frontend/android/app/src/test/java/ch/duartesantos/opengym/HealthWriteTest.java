@@ -7,7 +7,10 @@ import static org.junit.Assert.assertTrue;
 
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord;
 import androidx.health.connect.client.records.ExerciseSessionRecord;
+import androidx.health.connect.client.records.HeartRateRecord;
 import androidx.health.connect.client.records.WeightRecord;
+import androidx.health.connect.client.records.metadata.Device;
+import androidx.health.connect.client.records.metadata.Metadata;
 import java.util.Arrays;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,15 +44,88 @@ public class HealthWriteTest {
         return HealthWrite.build(new JSONArray(Arrays.asList(sessions)), new JSONArray(), kcal, 1, NOW);
     }
 
+    private static HealthWrite.Batch build(boolean kcal, boolean hr, JSONObject... sessions) {
+        return HealthWrite.build(new JSONArray(Arrays.asList(sessions)), new JSONArray(), kcal, hr, 1, NOW);
+    }
+
     @Test
     public void anOrdinaryWorkoutWithItsCalories() throws Exception {
         JSONObject s = session("opengym-w-1", NOW - 2 * HOUR, NOW - HOUR).put("kcal", 320);
         HealthWrite.Batch b = build(true, s);
         assertEquals(2, b.records.size());
-        assertTrue(b.records.get(0) instanceof ExerciseSessionRecord);
+        ExerciseSessionRecord rec = (ExerciseSessionRecord) b.records.get(0);
+        assertEquals(Metadata.RECORDING_METHOD_ACTIVELY_RECORDED, rec.getMetadata().getRecordingMethod());
+        assertEquals(Device.TYPE_PHONE, rec.getMetadata().getDevice().getType());
         assertEquals(320, ((ActiveCaloriesBurnedRecord) b.records.get(1)).getEnergy().getKilocalories(), 1e-9);
         assertEquals(Arrays.asList("opengym-w-1", "opengym-w-1"), b.owners);
         assertTrue(b.skipped.isEmpty());
+    }
+
+    @Test
+    public void heartRateRecordMatchesSessionTimestampsAndMetadata() throws Exception {
+        long s0 = NOW - 2 * HOUR, s1 = NOW - HOUR;
+        JSONArray hr = new JSONArray()
+                .put(new JSONArray().put(s0 + 120_000).put(148))
+                .put(new JSONArray().put(s0).put(112))
+                .put(new JSONArray().put(s0 + 60_000).put(130))
+                .put(new JSONArray().put(s0 + 60_000).put(135))  // duplicate timestamp: deduped
+                .put(new JSONArray().put(s1).put(122));
+        JSONObject s = session("opengym-w-1", s0, s1).put("kcal", 320).put("hr", hr);
+        HealthWrite.Batch b = build(true, true, s);
+        assertEquals(3, b.records.size());
+        ExerciseSessionRecord ex = (ExerciseSessionRecord) b.records.get(0);
+        HeartRateRecord rec = (HeartRateRecord) b.records.get(2);
+        assertEquals(ex.getStartTime(), rec.getStartTime());
+        assertEquals(ex.getEndTime(), rec.getEndTime());
+        assertEquals("opengym-w-1-hr", rec.getMetadata().getClientRecordId());
+        assertEquals(Metadata.RECORDING_METHOD_ACTIVELY_RECORDED, rec.getMetadata().getRecordingMethod());
+        assertEquals(Device.TYPE_WATCH, rec.getMetadata().getDevice().getType());
+        assertEquals(4, rec.getSamples().size());
+        assertEquals(s0, rec.getSamples().get(0).getTime().toEpochMilli());
+        assertEquals(112, rec.getSamples().get(0).getBeatsPerMinute());
+        assertEquals(s0 + 60_000, rec.getSamples().get(1).getTime().toEpochMilli());
+        assertEquals(s0 + 120_000, rec.getSamples().get(2).getTime().toEpochMilli());
+        assertEquals(s1, rec.getSamples().get(3).getTime().toEpochMilli());
+        assertEquals(Arrays.asList("opengym-w-1", "opengym-w-1", "opengym-w-1"), b.owners);
+        assertTrue(b.skipped.isEmpty());
+    }
+
+    @Test
+    public void heartRateOnlyWithThePermissionAndUnder24Hours() throws Exception {
+        long s0 = NOW - 2 * HOUR, s1 = NOW - HOUR;
+        JSONArray hr = new JSONArray().put(new JSONArray().put(s0 + 60_000).put(130));
+        assertEquals(1, build(false, false, session("a", s0, s1).put("hr", hr)).records.size());
+        assertEquals(2, build(false, true, session("a", s0, s1).put("hr", hr)).records.size());
+        // Over 24 h: session goes in without HR.
+        JSONArray longHr = new JSONArray().put(new JSONArray().put(NOW - 20 * HOUR).put(120));
+        assertEquals(1, build(false, true, session("long", NOW - 30 * HOUR, NOW).put("hr", longHr)).records.size());
+        // Exactly 24 h: still includes HR.
+        assertEquals(2, build(false, true, session("day", NOW - 24 * HOUR, NOW).put("hr", longHr)).records.size());
+    }
+
+    @Test
+    public void badHeartRateSamplesAreFilteredAndNeverDropTheSession() throws Exception {
+        long s0 = NOW - 2 * HOUR, s1 = NOW - HOUR;
+        JSONArray mixed = new JSONArray()
+                .put(new JSONArray().put(s0 - 1).put(120))      // before start
+                .put(new JSONArray().put(s1 + 1).put(120))      // after end
+                .put(new JSONArray().put(s0 + 1000).put(20))    // too low
+                .put(new JSONArray().put(s0 + 2000).put(260))   // too high
+                .put(new JSONArray().put("bad").put(120))
+                .put("not-a-pair")
+                .put(new JSONArray().put(s0 + 60_000).put(132)); // valid
+        HealthWrite.Batch b = build(false, true, session("a", s0, s1).put("hr", mixed));
+        assertEquals(2, b.records.size());
+        assertEquals(1, ((HeartRateRecord) b.records.get(1)).getSamples().size());
+        assertEquals(132, ((HeartRateRecord) b.records.get(1)).getSamples().get(0).getBeatsPerMinute());
+
+        // Only invalid samples or wrong type: session still written, no HeartRateRecord.
+        HealthWrite.Batch none = build(false, true, session("b", s0, s1).put("hr", "oops"),
+                session("c", s0, s1).put("hr", new JSONArray().put(new JSONArray().put(s0 - 1000).put(120))));
+        assertEquals(2, none.records.size());
+        assertTrue(none.records.get(0) instanceof ExerciseSessionRecord);
+        assertTrue(none.records.get(1) instanceof ExerciseSessionRecord);
+        assertTrue(none.skipped.isEmpty());
     }
 
     @Test

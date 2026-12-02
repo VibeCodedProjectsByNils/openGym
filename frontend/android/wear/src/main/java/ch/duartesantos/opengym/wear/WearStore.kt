@@ -225,15 +225,22 @@ object WearStore {
         val gone = before.workout
         // The phone ended the workout the watch had (finished or discarded there).
         if (gone != null && after.workout == null) {
-            closeRest(now())
+            val end = now()
+            closeRest(end)
             val discarded = snap.discarded?.contains(gone.id) == true
-            _summary.value = if (discarded) null else SessionCore.summary(gone, now().toDouble(), endedOnPhone = true, hr = hrOf(0), kcal = _calories.value)
+            if (!discarded) sendWorkoutHr(gone.id, end)
+            _summary.value = if (discarded) null else SessionCore.summary(gone, end.toDouble(), endedOnPhone = true, hr = hrOf(0), kcal = _calories.value)
             stopHold(); stopHoldCount(); stopRest(); closeFix()
             readings.clear()
         }
         if (gone?.id != after.workout?.id && after.workout != null) {
             // Another workout: the last one's rest ends here, and its stamp with it (protocol 2, rule 2).
-            if (gone != null) { closeRest(now()); stopRest() }
+            if (gone != null) {
+                val end = now()
+                closeRest(end)
+                if (snap.discarded?.contains(gone.id) != true) sendWorkoutHr(gone.id, end)
+                stopRest()
+            }
             noteRestAt(0.0, after.workout.id)
             readings.clear(); setFrom = now(); seenAt = now(); _summary.value = null; restAfter = null
             kcal.switchTo(after.workout.id); _calories.value = null
@@ -608,7 +615,9 @@ object WearStore {
         if (!idle && _hold.value != null) endHold(early = true)
         val before = _state.value
         val w = before.workout ?: return
-        closeRest(minOf(at, now()))
+        val end = minOf(at, now())
+        closeRest(end)
+        sendWorkoutHr(w.id, end)
         val (s1, event) = SessionCore.finish(before, at.toDouble(), UUID.randomUUID().toString(), idle = idle, left = left)
         event?.let { PhoneLink.send(app, it) }
         _summary.value = SessionCore.summary(w, at.toDouble(), hr = hrOf(0), kcal = _calories.value)
@@ -955,6 +964,20 @@ object WearStore {
         val xs = readings.filter { it.first in from..to }.map { it.second }
         if (xs.isEmpty()) return null
         return xs.average().roundToInt() to xs.max()
+    }
+
+    /** Sends the workout's session heart rate and per-minute samples to the phone (#1370). */
+    private fun sendWorkoutHr(wid: String?, end: Long) {
+        val id = wid?.takeIf { it.isNotEmpty() } ?: return
+        val xs = readings.filter { it.first <= end && it.second in 25..250 }
+        if (xs.isEmpty()) return
+        val from = xs.minOf { it.first }
+        val to = xs.maxOf { it.first }
+        val samples = SessionCore.minuteHr(xs, from, to)
+        if (samples.isEmpty()) return
+        val avg = xs.map { it.second }.average().roundToInt()
+        val max = xs.maxOf { it.second }
+        PhoneLink.send(app, SessionCore.workoutHrEvent(id, end, UUID.randomUUID().toString(), avg to max, xs.size, samples))
     }
 
     /* ---------- saving and telling the rest of the watch ---------- */

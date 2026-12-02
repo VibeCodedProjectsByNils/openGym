@@ -2,7 +2,7 @@
 // finished workout (hrFromSamples). Dense samples give each set its own reading; sparse ones only
 // the session; ticks that say nothing about when a set was done give nothing.
 import { describe, expect, it } from 'vitest'
-import { hrFromSamples, cleanSamples } from './heart-rate.js'
+import { hrFromSamples, cleanSamples, minuteHrSamples, workoutHrSamples } from './heart-rate.js'
 
 const T0 = Date.UTC(2026, 9, 15, 17, 0, 0)
 const s = sec => T0 + sec * 1000
@@ -79,5 +79,53 @@ describe('hrFromSamples', () => {
   it('gives nothing without a start and an end, or with too few samples', () => {
     expect(hrFromSamples({ ...workout([set(100)]), end: null }, dense(0, 600, () => 120)).session).toBeNull()
     expect(hrFromSamples(workout([set(100)]), [[s(100), 120]]).session).toBeNull()
+  })
+})
+
+describe('minuteHrSamples and workoutHrSamples (#1370)', () => {
+  it('preserves per-minute readings inside [start, end] and drops out-of-window or implausible ones', () => {
+    const raw = [[s(-60), 140], [s(0), 118], [s(60), 132], [s(120), 9], [s(180), 145], [s(660), 120]]
+    expect(minuteHrSamples(raw, s(0), s(600))).toEqual([[s(0), 118], [s(60), 132], [s(180), 145]])
+    expect(minuteHrSamples(raw, s(600), s(0))).toEqual([])
+  })
+
+  it('averages dense 1 Hz watch readings into one sample per minute', () => {
+    // 0..59s at 120 bpm, 60..119s at 150 bpm, 120s at 130 bpm
+    const raw = dense(0, 120, x => (x < 60 ? 120 : x < 120 ? 150 : 130))
+    const mins = minuteHrSamples(raw, s(0), s(120))
+    expect(mins).toHaveLength(3)
+    expect(mins.map(p => p[1])).toEqual([120, 150, 130])
+    expect(mins.every(([t]) => t >= s(0) && t <= s(120))).toBe(true)
+  })
+
+  it('prefers real cached samples over set and session averages', () => {
+    const w = workout([set(100, { hr: { avg: 150, max: 160 } })], { hr: { avg: 135, max: 160, src: 'hc', n: 10 } })
+    const raw = [[s(0), 112], [s(60), 128], [s(120), 144]]
+    expect(workoutHrSamples(w, raw)).toEqual(raw)
+    expect(workoutHrSamples(w, { src: 'watch', samples: raw })).toEqual(raw)
+  })
+
+  it('reconstructs per-minute points from set and rest HR when raw samples are unavailable', () => {
+    const w = workout([
+      set(100, { hr: { avg: 152, max: 164 }, restHr: { avg: 118, max: 130 } }),
+      set(280, { hr: { avg: 158, max: 170 }, restHr: { avg: 122, max: 135 } }),
+    ])
+    const pts = workoutHrSamples(w)
+    expect(pts.length).toBeGreaterThanOrEqual(4)
+    expect(pts.every(([t, bpm]) => t >= s(0) && t <= s(600) && bpm >= 118 && bpm <= 158)).toBe(true)
+  })
+
+  it('falls back to session HR across [start, end] when only w.hr exists, and handles short workouts', () => {
+    const w = workout([set(100)], { hr: { avg: 128, max: 145, src: 'hc', n: 11 } })
+    const pts = workoutHrSamples(w)
+    expect(pts).toHaveLength(11)
+    expect(pts[0]).toEqual([s(0), 128])
+    expect(pts.at(-1)).toEqual([s(600), 128])
+    const tiny = { ...w, end: s(30) }
+    expect(workoutHrSamples(tiny)).toEqual([[s(15), 128]])
+  })
+
+  it('returns empty when a workout has no heart rate data at all', () => {
+    expect(workoutHrSamples(workout([set(100)]))).toEqual([])
   })
 })

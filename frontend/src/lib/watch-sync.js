@@ -47,7 +47,7 @@ import { weightIncrement } from './progression.js'
 import { sessionHistory } from './backfill.js'
 import { buildCombinedEntries, deriveSessionName } from './session-merge.js'
 import { todayISO, exerciseNameText } from './format.js'
-import { sanitizeHr } from './heart-rate.js'
+import { sanitizeHr, cleanSamples } from './heart-rate.js'
 import { readWatchPrefs, settingsForWatch, writeWatchStatus, readWatchStatus, onWatchPrefs, writeGarminLink, noteWatchHeard } from './watch-settings.js'
 import { forgottenForWatch, readForgottenPrefs, readForgottenState, onForgottenChange, gymReminderOn } from './forgotten-workout.js'
 import { garminSnapshot, GARMIN_ACKED_MAX } from './garmin-snapshot.js'
@@ -177,12 +177,13 @@ export function applyRestStep (ui, step, { wid = null, at = Date.now() } = {}) {
 // "the later tick wins" agree across a watch that runs a few seconds off. Beyond this it is a clock
 // that is simply wrong, not one that is off: left as it is.
 export const MAX_OFF_MS = 12 * 3600e3
-/** The event with its times on the phone's clock (`off` taken off `at`, `restEnd`, `endsAt`). */
+/** The event with its times on the phone's clock (`off` taken off `at`, `restEnd`, `endsAt`, `samples`). */
 export function phoneClock (ev) {
   const off = num(ev?.off)
   if (!off || Math.abs(off) > MAX_OFF_MS) return ev
   const out = { ...ev }
   for (const k of ['at', 'restEnd', 'endsAt']) if (num(out[k]) && out[k] > 0) out[k] = out[k] - off
+  if (Array.isArray(out.samples)) out.samples = out.samples.map(p => (Array.isArray(p) && num(p[0]) && p[0] > 0 ? [p[0] - off, p[1]] : p))
   return out
 }
 
@@ -707,7 +708,7 @@ function claim (ev) {
  */
 // The events about one workout: they wait for a watch-started workout's start, and they tell that
 // the watch runs that workout.
-const WORKOUT_EVENTS = ['setDone', 'setHr', 'finish', 'discard', 'rest', 'addSet', 'removeSet']
+const WORKOUT_EVENTS = ['setDone', 'setHr', 'workoutHr', 'finish', 'discard', 'rest', 'addSet', 'removeSet']
 export function applyEvents (events, getState, now) {
   if (!Array.isArray(events)) return []
   // What the watch's events change in the workout is the watch's activity, not the phone's.
@@ -835,6 +836,16 @@ function applyEach (events, getState, now = Date.now()) {
         if (Object.keys(fields).length) {
           if (!appHandlers) break
           appHandlers.patchSet({ wid: ev.wid, exId: ev.exId, entryIdx: ev.entryIdx, setIdx: ev.setIdx, ...(sidOk(ev.sid) ? { sid: ev.sid } : {}) }, fields)
+        }
+      } else if (ev.type === 'workoutHr') {
+        // Session heart rate and per-minute samples from the watch when a workout ends (#1370):
+        // applied to the running or saved workout and cached for Health Connect.
+        const hr = sanitizeHr(ev.hr)
+        const samples = cleanSamples(ev.samples)
+        const n = Math.max(Math.round(num(ev.hr?.n) || 0), samples.length)
+        if (wid && (hr || samples.length)) {
+          if (!appHandlers) break
+          appHandlers.workoutHr?.({ wid, hr: hr ? { ...hr, src: 'watch', n } : null, samples, n })
         }
       } else if (ev.type === 'finish' && ours && staleWatchFinish(A, ev)) {
         // The watch took the workout for forgotten while it was being logged here (#904): it keeps
@@ -1441,6 +1452,30 @@ export function patchSetIn (s, { wid, exId, entryIdx, setIdx, side = null, sid =
   // not stamped as edited now, which would let it win over a later edit made on another device.
   if (JSON.stringify(set) === before) return true
   if (recount) recount(w)
+  if (stamp) stamp(w)
+  return true
+}
+
+/**
+ * Writes session-wide watch heart rate (`{ avg, max, src: 'watch', n }`) onto the running or saved
+ * workout of id `wid` (#1370). Keeps a watch reading over one from Health Connect, and keeps a
+ * fuller watch reading over a shorter one. Stamps a saved workout when changed.
+ */
+export function patchWorkoutHrIn (s, wid, hr, stamp) {
+  const clean = sanitizeHr(hr)
+  if (!wid || !clean) return false
+  const n = Math.max(0, Math.round(Number(hr?.n) || 0))
+  const next = { ...clean, src: 'watch', ...(n > 0 ? { n } : {}) }
+  const put = w => {
+    const cur = w?.hr && typeof w.hr === 'object' ? w.hr : null
+    if (cur?.src === 'watch' && (Number(cur.n) || 0) >= n && cur.avg === next.avg && cur.max === next.max) return false
+    if (cur?.src === 'watch' && (Number(cur.n) || 0) > n) return false
+    w.hr = next
+    return true
+  }
+  if (s?.active && s.active.id === wid) return put(s.active)
+  const w = (s?.workouts || []).find(x => x && x.id === wid)
+  if (!w || !put(w)) return false
   if (stamp) stamp(w)
   return true
 }

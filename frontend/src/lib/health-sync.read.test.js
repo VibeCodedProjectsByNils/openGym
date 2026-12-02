@@ -23,10 +23,10 @@ vi.mock('@capacitor/app', () => ({ App: { addListener: () => ({ remove() {} }) }
 vi.mock('@capacitor/core', () => ({
   Capacitor: { getPlatform: () => h.platform },
   registerPlugin: () => ({
-    status: async () => ({ status: 'available', granted: false, read: { ...h.granted } }),
+    status: async () => ({ status: 'available', granted: !!h.writeGranted, heartRate: !!h.writeHr, read: { ...h.granted } }),
     requestPermissions: async arg => {
       h.calls.push(['request', arg])
-      return h.platform === 'ios' ? { granted: false } : { granted: false, read: { ...h.granted } }
+      return h.platform === 'ios' ? { granted: false } : { granted: !!h.writeGranted, read: { ...h.granted } }
     },
     readHeartRate: async arg => {
       h.calls.push(['readHeartRate', arg])
@@ -48,7 +48,7 @@ vi.mock('@capacitor/core', () => ({
       if (h.fail) throw Object.assign(new Error('no'), { code: h.fail })
       return h.vitals || {}
     },
-    write: async () => { h.calls.push(['write']) },
+    write: async arg => { h.calls.push(['write', arg]) },
     remove: async () => {},
     openSettings: async () => {},
     setEnabled: async () => {},
@@ -71,7 +71,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
   vi.resetModules()
-  h.files.clear(); h.calls = []; h.platform = 'android'; h.granted = { heartRate: true, weight: true }; h.hr = []; h.weights = []; h.fail = null
+  h.files.clear(); h.calls = []; h.platform = 'android'; h.granted = { heartRate: true, weight: true }; h.writeGranted = false; h.writeHr = false; h.hr = []; h.weights = []; h.fail = null
   S = { unit: 'kg', workouts: [workout('w1')], bodyweight: [] }
   applied = 0
   hs = await import('./health-sync.js')
@@ -152,6 +152,33 @@ describe('heart rate', () => {
     await hs.readHealth(getState, { force: true, now: NOW + 3 * 60e3, apply })
     expect(reads('readHeartRate')).toHaveLength(1)
     expect(S.workouts[0].hr.src).toBe('hc')
+  })
+
+  // #1370: Samsung Health writes hourly per-minute HR blocks to Health Connect; openGym reads them,
+  // caches the per-minute series, and writes a HeartRateRecord over the exact workout window.
+  it('caches per-minute HR and writes it back to Health Connect when writing is on (#1370)', async () => {
+    h.writeGranted = true; h.writeHr = true
+    await hs.enableHealth(S)
+    expect(reads('write')[0][1].sessions[0]).not.toHaveProperty('hr')
+    h.calls = []
+    // Per-minute samples (Samsung Health shape) over the 10-minute workout.
+    h.hr = Array.from({ length: 11 }, (_, m) => [s(m * 60), 115 + m * 3])
+    await hs.enableRead('hr', getState, { apply })
+    expect(file().hrSamples.w1.samples).toEqual(h.hr)
+    expect(reads('write')).toHaveLength(1)
+    expect(reads('write')[0][1].sessions[0].hr).toEqual(h.hr)
+    expect(reads('write')[0][1].sessions[0].start).toBe(s(0))
+    expect(reads('write')[0][1].sessions[0].end).toBe(s(600))
+  })
+
+  it('never replaces watch-recorded hrSamples with a Health Connect read', async () => {
+    h.writeGranted = true; h.writeHr = true
+    await hs.enableHealth(S)
+    const watchSamples = [[s(0), 140], [s(60), 155]]
+    await hs.recordWorkoutHrSamples('w1', watchSamples, { src: 'watch', n: 120, S })
+    h.hr = dense(0, 600, 120)
+    await hs.enableRead('hr', getState, { apply })
+    expect(file().hrSamples.w1).toMatchObject({ src: 'watch', samples: watchSamples })
   })
 })
 

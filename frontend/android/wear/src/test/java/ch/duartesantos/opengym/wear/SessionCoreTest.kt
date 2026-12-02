@@ -711,4 +711,40 @@ class SessionCoreTest {
         assertEquals(1, Metrics.rowsThatFit(listOf(200f, 10f), 50f, 2f, 14f))        // the top muscle always shows
         assertEquals(4, Metrics.rowsThatFit(List(5) { 18f }, 98f, 2f, 14f, total = 8)) // 5 fit alone, but 3 more need their line
     }
+
+    @Test fun minuteHrBucketsDenseReadingsAndFiltersOutOfRange() {
+        val t0 = 1_700_000_000_000L
+        val raw = listOf(
+            t0 - 10_000L to 140, // before start
+            t0 to 120,
+            t0 + 20_000L to 130,
+            t0 + 40_000L to 140, // bucket 0 avg = 130 at t0 + 20_000
+            t0 + 60_000L to 150,
+            t0 + 90_000L to 10,  // implausible bpm
+            t0 + 100_000L to 170, // bucket 1 avg = 160 at t0 + 80_000
+            t0 + 200_000L to 110, // after end
+        )
+        assertEquals(listOf(t0 + 20_000L to 130, t0 + 80_000L to 160), SessionCore.minuteHr(raw, t0, t0 + 120_000L))
+        // Single reading at from == to is kept.
+        assertEquals(listOf(t0 to 125), SessionCore.minuteHr(listOf(t0 to 125), t0, t0))
+        assertEquals(emptyList<Pair<Long, Int>>(), SessionCore.minuteHr(raw, t0 + 10_000L, t0))
+    }
+
+    @Test fun workoutHrEventCarriesSessionSummaryAndPerMinuteSamples() {
+        val t0 = 1_700_000_000_000L
+        val ev = SessionCore.workoutHrEvent("w1", t0 + 120_000L, "whr1", 132 to 164, 120, listOf(t0 to 120, t0 + 60_000L to 144))
+        assertEquals("workoutHr", str(ev, "type"))
+        assertEquals("whr1", str(ev, "id"))
+        assertEquals("w1", str(ev, "wid"))
+        assertEquals((t0 + 120_000L).toString(), str(ev, "at"))
+        val hr = ev["hr"] as kotlinx.serialization.json.JsonObject
+        assertEquals("132", (hr["avg"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("164", (hr["max"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("120", (hr["n"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val samples = ev["samples"] as kotlinx.serialization.json.JsonArray
+        assertEquals(2, samples.size)
+        val first = samples[0] as kotlinx.serialization.json.JsonArray
+        assertEquals(t0.toString(), (first[0] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("120", (first[1] as kotlinx.serialization.json.JsonPrimitive).content)
+    }
 }

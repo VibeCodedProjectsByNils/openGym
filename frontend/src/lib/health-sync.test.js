@@ -25,7 +25,11 @@ vi.mock('@capacitor/core', () => ({
     status: async () => ({ ...h.status }),
     requestPermissions: async arg => {
       h.calls.push(arg ? ['request', arg] : ['request'])
-      if (arg?.write?.includes('calories')) { h.status.calories = h.grantKcal; return { granted: h.status.granted, calories: h.grantKcal } }
+      if (arg?.write?.length) {
+        if (arg.write.includes('calories')) h.status.calories = h.grantKcal
+        if (arg.write.includes('heartRate')) h.status.heartRate = h.grantHr
+        return { granted: h.status.granted, calories: h.status.calories, heartRate: h.status.heartRate }
+      }
       h.status.granted = h.grant; return { granted: h.grant }
     },
     write: async arg => {
@@ -291,6 +295,83 @@ describe('active energy', () => {
     await hs.syncHealth(state([workout('w1', 17), workout('w2', 18)]))
     expect(h.calls.filter(c => c[0] === 'request')).toHaveLength(1)
     expect(writes().flatMap(w => w.sessions).some(s => 'kcal' in s)).toBe(false)
+  })
+})
+
+// #1370: Android Health Connect writes a HeartRateRecord beside each workout that has heart rate,
+// once WRITE_HEART_RATE is granted. Someone who turned Health on earlier is asked once.
+describe('heart rate beside workouts (#1370)', () => {
+  it('asks once for heartRate on Android, writes hr samples for workouts with HR, and omits it for those without', async () => {
+    h.status = { status: 'available', granted: true, calories: true, heartRate: false }
+    h.grantHr = true
+    h.files.set('opengym-health.json', JSON.stringify({ on: true, kcalAsked: true, written: {} }))
+    await hs.loadHealth()
+    const withHr = { ...workout('w1', 17), hr: { avg: 134, max: 162, src: 'hc', n: 60 } }
+    const noHr = workout('w2', 18)
+    await hs.syncHealth(state([withHr, noHr]))
+    expect(h.calls.filter(c => c[0] === 'request')).toEqual([['request', { read: [], write: ['heartRate'] }]])
+    expect(writes()[0].sessions[0].hr.length).toBeGreaterThan(0)
+    expect(writes()[0].sessions[1]).not.toHaveProperty('hr')
+    expect(file().hrAsked).toBe(true)
+  })
+
+  it('asks for calories and heartRate together in one prompt when both are missing', async () => {
+    h.status = { status: 'available', granted: true, calories: false, heartRate: false }
+    h.grantKcal = true; h.grantHr = true
+    h.files.set('opengym-health.json', JSON.stringify({ on: true, written: {} }))
+    await hs.loadHealth()
+    await hs.syncHealth(state([{ ...workout('w1', 17), hr: { avg: 130, max: 150, src: 'watch', n: 60 } }]))
+    expect(h.calls.filter(c => c[0] === 'request')).toEqual([['request', { read: [], write: ['calories', 'heartRate'] }]])
+    expect(writes()[0].sessions[0].kcal).toBeGreaterThan(0)
+    expect(writes()[0].sessions[0].hr.length).toBeGreaterThan(0)
+    expect(file()).toMatchObject({ kcalAsked: true, hrAsked: true })
+  })
+
+  it('never asks again after a no, and never asks for heartRate write on iOS', async () => {
+    h.status = { status: 'available', granted: true, calories: true, heartRate: false }
+    h.grantHr = false
+    h.files.set('opengym-health.json', JSON.stringify({ on: true, kcalAsked: true, written: {} }))
+    await hs.loadHealth()
+    const w1 = { ...workout('w1', 17), hr: { avg: 130, max: 150, src: 'hc', n: 60 } }
+    await hs.syncHealth(state([w1]))
+    await hs.syncHealth(state([w1, { ...workout('w2', 18), hr: { avg: 125, max: 145, src: 'hc', n: 60 } }]))
+    expect(h.calls.filter(c => c[0] === 'request')).toHaveLength(1)
+    expect(writes().flatMap(w => w.sessions).some(s => 'hr' in s)).toBe(false)
+
+    vi.resetModules(); h.calls = []; h.files.clear(); h.platform = 'ios'
+    h.status = { status: 'available', granted: true, calories: true, heartRate: false }
+    h.files.set('opengym-health.json', JSON.stringify({ on: true, kcalAsked: true, written: {} }))
+    hs = await import('./health-sync.js')
+    await hs.loadHealth()
+    await hs.syncHealth(state([w1]))
+    expect(h.calls.filter(c => c[0] === 'request')).toEqual([])
+    expect(writes()[0].sessions[0]).not.toHaveProperty('hr')
+  })
+
+  it('recordWorkoutHrSamples caches watch series, triggers sync, beats hc, and prunes on deletion', async () => {
+    h.status = { status: 'available', granted: true, calories: true, heartRate: true }
+    h.files.set('opengym-health.json', JSON.stringify({ on: true, kcalAsked: true, hrAsked: true, written: {} }))
+    await hs.loadHealth()
+    const S = state([workout('w1', 17)])
+    await hs.syncHealth(S)
+    expect(writes()[0].sessions[0]).not.toHaveProperty('hr')
+
+    const watchSamples = [[at(17, 18), 118], [at(17, 18) + 60e3, 136], [at(17, 18) + 120e3, 152]]
+    expect(await hs.recordWorkoutHrSamples('w1', watchSamples, { src: 'watch', n: 180, S })).toBe(true)
+    // Wait a tick for syncHealth queued inside recordWorkoutHrSamples.
+    await hs.syncHealth(S)
+    expect(writes().at(-1).sessions[0].hr).toEqual(watchSamples)
+    expect(file().hrSamples.w1).toMatchObject({ src: 'watch', n: 180, samples: watchSamples })
+
+    // Health Connect read never replaces a watch recording.
+    expect(await hs.recordWorkoutHrSamples('w1', [[at(17, 18), 100], [at(17, 18) + 60e3, 105], [at(17, 18) + 120e3, 110], [at(17, 18) + 180e3, 115]], { src: 'hc', n: 240, S })).toBe(false)
+    expect(file().hrSamples.w1.src).toBe('watch')
+
+    // Absent from state (not deleted): kept; explicitly deleted: pruned.
+    await hs.syncHealth(state([]))
+    expect(file().hrSamples.w1).toBeDefined()
+    await hs.syncHealth({ ...state([]), deleted: { workouts: { w1: at(20, 9) } } })
+    expect(file().hrSamples.w1).toBeUndefined()
   })
 })
 
