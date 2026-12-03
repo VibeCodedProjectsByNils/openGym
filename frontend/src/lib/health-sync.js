@@ -420,7 +420,8 @@ async function readOnce(getState, force, now, applyFn) {
   if (!p) return cached
   const src = srcOf(p.platform)
   const every = force ? RESUME_EVERY_MS : READ_EVERY_MS
-  const h = { ...(await loadHealth()) }
+  const was = await loadHealth()
+  const h = { ...was }
   const readPatch = {}
   const addedHr = {}
   let hrUpdated = false
@@ -546,8 +547,12 @@ async function readOnce(getState, force, now, applyFn) {
     readPatch.hrSamples = trimHrSamples(merged)
   }
   readPatch.readError = error
-  await patchHealth(readPatch)
-  told(cached)
+  // A pass runs on every save, a set tick included: one that found nothing new writes no file.
+  const cur = cached || was
+  if (Object.keys(readPatch).some(k => readPatch[k] !== cur[k] && JSON.stringify(readPatch[k]) !== JSON.stringify(cur[k]))) {
+    await patchHealth(readPatch)
+    told(cached)
+  }
   if (hrUpdated && cached?.on) await syncHealth(getState()).catch(() => {})
   return cached
 }
