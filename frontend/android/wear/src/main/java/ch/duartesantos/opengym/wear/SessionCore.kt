@@ -304,22 +304,35 @@ object SessionCore {
         if (restHr != null) put("restHr", buildJsonObject { put("avg", restHr.first); put("max", restHr.second) })
     }
 
+    /** 5-second averaged buckets keep set peaks/recovery while staying well under the ~100 KB DataItem limit. */
+    const val HR_BUCKET_MS = 5_000L
+    const val MAX_HR_SAMPLES = 4_000
+
+    private fun bucketStepMs(from: Long, to: Long): Long {
+        val span = (to - from).coerceAtLeast(0L)
+        val maxSpan = (MAX_HR_SAMPLES - 2).toLong() * HR_BUCKET_MS
+        if (span <= maxSpan) return HR_BUCKET_MS
+        val mult = (span + maxSpan - 1L) / maxSpan
+        return mult * HR_BUCKET_MS
+    }
+
     /**
      * Downsamples raw `(ms, bpm)` heart-rate readings inside `[from, to]` to one averaged point per
-     * minute, oldest first (capped at 24 h + 1). Matches lib/heart-rate.js minuteHrSamples.
+     * 5-second epoch-aligned bucket, oldest first (widening by multiples of 5 s beyond ~5.5 h so at
+     * most `MAX_HR_SAMPLES` are emitted). Matches `lib/heart-rate.js` `bucketHrSamples`.
      */
-    fun minuteHr(readings: List<Pair<Long, Int>>, from: Long, to: Long): List<Pair<Long, Int>> {
+    fun bucketHr(readings: List<Pair<Long, Int>>, from: Long, to: Long): List<Pair<Long, Int>> {
         if (to < from) return emptyList()
         val all = readings.filter { it.first in from..to && it.second in 25..250 }.sortedBy { it.first }
         if (all.isEmpty()) return emptyList()
+        val stepMs = bucketStepMs(from, to)
         val out = mutableListOf<Pair<Long, Int>>()
-        val maxSamples = 24 * 60 + 1
-        var bucket = -1L
+        var bucket = Long.MIN_VALUE
         var sumT = 0.0
         var sumBpm = 0.0
         var n = 0
         fun flush() {
-            if (n == 0 || out.size >= maxSamples) return
+            if (n == 0 || out.size >= MAX_HR_SAMPLES) return
             val t = Math.round(sumT / n).coerceIn(from, to)
             val bpm = Math.round(sumBpm / n).toInt()
             if (out.isNotEmpty() && out.last().first == t) {
@@ -329,7 +342,7 @@ object SessionCore {
             }
         }
         for ((t, bpm) in all) {
-            val b = (t - from) / 60_000L
+            val b = Math.floorDiv(t, stepMs)
             if (b != bucket) {
                 flush()
                 bucket = b; sumT = t.toDouble(); sumBpm = bpm.toDouble(); n = 1
@@ -342,7 +355,7 @@ object SessionCore {
     }
 
     /**
-     * Session-wide heart rate and per-minute `[ms, bpm]` samples sent when a workout ends (#1370),
+     * Session-wide heart rate and 5-second averaged `[ms, bpm]` samples sent when a workout ends (#1370),
      * so the phone shows the watch's session HR and writes a matching HeartRateRecord to Health
      * Connect. Older phone builds ignore and acknowledge it without error.
      */

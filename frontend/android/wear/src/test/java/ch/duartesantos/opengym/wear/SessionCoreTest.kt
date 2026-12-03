@@ -723,27 +723,34 @@ class SessionCoreTest {
         assertEquals(4, Metrics.rowsThatFit(List(5) { 18f }, 98f, 2f, 14f, total = 8)) // 5 fit alone, but 3 more need their line
     }
 
-    @Test fun minuteHrBucketsDenseReadingsAndFiltersOutOfRange() {
+    @Test fun bucketHrAveragesFiveSecondWindowsAndFiltersOutOfRange() {
         val t0 = 1_700_000_000_000L
         val raw = listOf(
-            t0 - 10_000L to 140, // before start
+            t0 - 1_000L to 140, // before start
             t0 to 120,
-            t0 + 20_000L to 130,
-            t0 + 40_000L to 140, // bucket 0 avg = 130 at t0 + 20_000
-            t0 + 60_000L to 150,
-            t0 + 90_000L to 10,  // implausible bpm
-            t0 + 100_000L to 170, // bucket 1 avg = 160 at t0 + 80_000
-            t0 + 200_000L to 110, // after end
+            t0 + 2_000L to 130,
+            t0 + 4_000L to 140, // bucket 0 avg = 130 at t0 + 2_000
+            t0 + 5_000L to 150,
+            t0 + 7_000L to 10,  // implausible bpm
+            t0 + 9_000L to 170, // bucket 1 avg = 160 at t0 + 7_000
+            t0 + 20_000L to 110, // after end
         )
-        assertEquals(listOf(t0 + 20_000L to 130, t0 + 80_000L to 160), SessionCore.minuteHr(raw, t0, t0 + 120_000L))
+        assertEquals(listOf(t0 + 2_000L to 130, t0 + 7_000L to 160), SessionCore.bucketHr(raw, t0, t0 + 10_000L))
         // Single reading at from == to is kept.
-        assertEquals(listOf(t0 to 125), SessionCore.minuteHr(listOf(t0 to 125), t0, t0))
-        assertEquals(emptyList<Pair<Long, Int>>(), SessionCore.minuteHr(raw, t0 + 10_000L, t0))
+        assertEquals(listOf(t0 to 125), SessionCore.bucketHr(listOf(t0 to 125), t0, t0))
+        assertEquals(emptyList<Pair<Long, Int>>(), SessionCore.bucketHr(raw, t0 + 10_000L, t0))
+        // Very long session (24 h) widens bucket size evenly so at most MAX_HR_SAMPLES are emitted.
+        val spanMs = 24L * 3_600_000L
+        val longRaw = (0L..spanMs step 5_000L).map { (t0 + it) to (110 + ((it / 5_000L) % 30).toInt()) }
+        val longOut = SessionCore.bucketHr(longRaw, t0, t0 + spanMs)
+        assertTrue(longOut.size in 3000..SessionCore.MAX_HR_SAMPLES)
+        assertTrue(longOut.first().first < t0 + 60_000L)
+        assertTrue(longOut.last().first > t0 + spanMs - 60_000L)
     }
 
-    @Test fun workoutHrEventCarriesSessionSummaryAndPerMinuteSamples() {
+    @Test fun workoutHrEventCarriesSessionSummaryAndBucketedSamples() {
         val t0 = 1_700_000_000_000L
-        val ev = SessionCore.workoutHrEvent("w1", t0 + 120_000L, "whr1", 132 to 164, 120, listOf(t0 to 120, t0 + 60_000L to 144))
+        val ev = SessionCore.workoutHrEvent("w1", t0 + 120_000L, "whr1", 132 to 164, 120, listOf(t0 to 120, t0 + 5_000L to 144))
         assertEquals("workoutHr", str(ev, "type"))
         assertEquals("whr1", str(ev, "id"))
         assertEquals("w1", str(ev, "wid"))

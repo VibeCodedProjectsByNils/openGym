@@ -356,7 +356,7 @@ describe('heart rate beside workouts (#1370)', () => {
     await hs.syncHealth(S)
     expect(writes()[0].sessions[0]).not.toHaveProperty('hr')
 
-    const watchSamples = [[at(17, 18), 118], [at(17, 18) + 60e3, 136], [at(17, 18) + 120e3, 152]]
+    const watchSamples = [[at(17, 18), 118], [at(17, 18) + 5e3, 136], [at(17, 18) + 10e3, 152]]
     expect(await hs.recordWorkoutHrSamples('w1', watchSamples, { src: 'watch', n: 180, S })).toBe(true)
     // Wait a tick for syncHealth queued inside recordWorkoutHrSamples.
     await hs.syncHealth(S)
@@ -364,7 +364,7 @@ describe('heart rate beside workouts (#1370)', () => {
     expect(file().hrSamples.w1).toMatchObject({ src: 'watch', n: 180, samples: watchSamples })
 
     // Health Connect read never replaces a watch recording.
-    expect(await hs.recordWorkoutHrSamples('w1', [[at(17, 18), 100], [at(17, 18) + 60e3, 105], [at(17, 18) + 120e3, 110], [at(17, 18) + 180e3, 115]], { src: 'hc', n: 240, S })).toBe(false)
+    expect(await hs.recordWorkoutHrSamples('w1', [[at(17, 18), 100], [at(17, 18) + 5e3, 105], [at(17, 18) + 10e3, 110], [at(17, 18) + 15e3, 115]], { src: 'hc', n: 240, S })).toBe(false)
     expect(file().hrSamples.w1.src).toBe('watch')
 
     // Absent from state (not deleted): kept; explicitly deleted: pruned.

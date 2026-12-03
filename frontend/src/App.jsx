@@ -548,8 +548,8 @@ export default function App() {
       patchSet: (where, fields, opts = {}) => useStore.getState().update(s => {
         patchSetIn(s, where, fields, stampWorkout, { ...opts, recount: w => { w.vol = workoutVolume(w) } })
       }),
-      // Session heart rate and per-minute samples from the watch (#1370): kept on the workout and
-      // cached in this phone's health file so Health Connect gets a HeartRateRecord beside it.
+      // Session heart rate and 5-second averaged samples from the watch (#1370): kept on the workout
+      // and cached in this phone's health file so Health Connect gets a HeartRateRecord beside it.
       workoutHr: ({ wid, hr, samples, n }) => {
         if (hr) useStore.getState().update(s => { patchWorkoutHrIn(s, wid, hr, stampWorkout) })
         if (MOBILE && samples?.length) {

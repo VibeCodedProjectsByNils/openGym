@@ -52,7 +52,31 @@ final class HealthWrite {
     static final int MAX_REPS = 10_000;
     static final long BPM_MIN = 25;
     static final long BPM_MAX = 250;
-    static final int MAX_HR_SAMPLES = 2000;
+    static final int MAX_HR_SAMPLES = 4000;
+    /** Total HR samples per insertRecords() IPC call, keeping Binder parcels well under 1 MB. */
+    static final int CHUNK_HR_SAMPLES = 4000;
+
+    /** Splits `records` into `[from, to)` slices capped by both record count and HR sample count. */
+    static List<int[]> chunks(List<Record> records, int maxRecords, int maxSamples) {
+        List<int[]> out = new ArrayList<>();
+        if (records == null || records.isEmpty()) return out;
+        int n = records.size();
+        int from = 0;
+        while (from < n) {
+            int to = from;
+            int samples = 0;
+            while (to < n) {
+                Record r = records.get(to);
+                int add = r instanceof HeartRateRecord ? ((HeartRateRecord) r).getSamples().size() : 0;
+                if (to > from && (to - from >= maxRecords || samples + add > maxSamples)) break;
+                samples += add;
+                to++;
+            }
+            out.add(new int[] { from, to });
+            from = to;
+        }
+        return out;
+    }
 
     /** The records of one write, each with the id of what it belongs to, and the ids left out. */
     static final class Batch {
@@ -261,9 +285,9 @@ final class HealthWrite {
     }
 
     /**
-     * Per-minute heart rate samples from lib/heart-rate.js over the session's exact start and end
-     * (#1370), or null when the session has none. Client id is `id + "-hr"` so rewrites replace it
-     * and removal deletes it beside the session.
+     * 5-second averaged heart rate samples from lib/heart-rate.js over the session's exact start
+     * and end (#1370), or null when the session has none. Client id is `id + "-hr"` so rewrites
+     * replace it and removal deletes it beside the session.
      */
     static HeartRateRecord heartRate(JSONObject s, long version, long now) {
         String id = id(s);

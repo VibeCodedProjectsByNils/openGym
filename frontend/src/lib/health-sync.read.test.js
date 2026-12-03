@@ -155,8 +155,9 @@ describe('heart rate', () => {
   })
 
   // #1370: Samsung Health writes hourly per-minute HR blocks to Health Connect; openGym reads them,
-  // caches the per-minute series, and writes a HeartRateRecord over the exact workout window.
-  it('caches per-minute HR and writes it back to Health Connect when writing is on (#1370)', async () => {
+  // caches the series (bucketed at 5 s for dense sources, kept as-is for sparser ones), and writes
+  // a HeartRateRecord over the exact workout window.
+  it('caches HR (per-minute as-is, dense 1 Hz at 5 s mean) and writes it back to Health Connect (#1370)', async () => {
     h.writeGranted = true; h.writeHr = true
     await hs.enableHealth(S)
     expect(reads('write')[0][1].sessions[0]).not.toHaveProperty('hr')
@@ -169,12 +170,19 @@ describe('heart rate', () => {
     expect(reads('write')[0][1].sessions[0].hr).toEqual(h.hr)
     expect(reads('write')[0][1].sessions[0].start).toBe(s(0))
     expect(reads('write')[0][1].sessions[0].end).toBe(s(600))
+
+    // Dense 1 Hz readings from a watch/tracker are averaged into 5-second buckets (121 points over 600 s).
+    h.calls = []
+    h.hr = dense(0, 600, 142)
+    await hs.readHealth(getState, { apply, force: true, now: NOW + 11 * 60e3 })
+    expect(file().hrSamples.w1.samples).toHaveLength(121)
+    expect(reads('write').at(-1)[1].sessions[0].hr).toHaveLength(121)
   })
 
   it('never replaces watch-recorded hrSamples with a Health Connect read', async () => {
     h.writeGranted = true; h.writeHr = true
     await hs.enableHealth(S)
-    const watchSamples = [[s(0), 140], [s(60), 155]]
+    const watchSamples = [[s(0), 140], [s(5), 155]]
     await hs.recordWorkoutHrSamples('w1', watchSamples, { src: 'watch', n: 120, S })
     h.hr = dense(0, 600, 120)
     await hs.enableRead('hr', getState, { apply })

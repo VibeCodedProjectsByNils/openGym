@@ -112,30 +112,43 @@ export function cleanSamples(samples) {
 }
 
 const MINUTE_MS = 60000
-// At most one reading a minute over 24 hours (Health Connect's session cap for calories/HR).
-export const MAX_MINUTE_SAMPLES = 24 * 60 + 1
+// 5-second averaged buckets keep per-set HR peaks and recovery curves intact while staying well
+// under Wear OS's ~100 KB DataItem limit and Android Health Connect's Binder IPC budget.
+export const HR_BUCKET_MS = 5000
+export const MAX_HR_SAMPLES = 4000
+
+// 5-second buckets up to ~5.55 h; longer workouts (up to Health Connect's 24 h cap) widen by
+// multiples of 5 s so the full session is covered evenly without exceeding MAX_HR_SAMPLES.
+function bucketStepMs(start, end) {
+  const maxSpan = (MAX_HR_SAMPLES - 2) * HR_BUCKET_MS
+  const span = Math.max(0, end - start)
+  if (span <= maxSpan) return HR_BUCKET_MS
+  return Math.ceil(span / maxSpan) * HR_BUCKET_MS
+}
 
 /**
- * Raw [ms, bpm] readings downsampled to one reading per minute inside [start, end], oldest first.
- * Already per-minute readings (Samsung Health's hourly blocks) keep their timestamps and values;
- * dense watch readings (1 Hz) average each minute into one [ms, bpm] pair.
+ * Raw [ms, bpm] readings downsampled to one averaged reading per 5-second bucket inside
+ * [start, end], oldest first (widening cleanly beyond ~5.5 h so at most MAX_HR_SAMPLES are
+ * emitted). Epoch-aligned buckets make repeated passes idempotent: already 5 s watch samples and
+ * sparser per-minute readings (e.g. Samsung Health) keep their timestamps and values untouched.
  */
-export function minuteHrSamples(samples, start, end) {
+export function bucketHrSamples(samples, start, end) {
   const a = Number(start), z = Number(end)
   if (!Number.isFinite(a) || !Number.isFinite(z) || !(a > 0) || !(z > a)) return []
   const all = cleanSamples(samples).filter(([t]) => t >= a && t <= z)
   if (!all.length) return []
+  const stepMs = bucketStepMs(a, z)
   const out = []
   let bucket = -1, sumT = 0, sumBpm = 0, n = 0
   const flush = () => {
-    if (!n || out.length >= MAX_MINUTE_SAMPLES) return
+    if (!n || out.length >= MAX_HR_SAMPLES) return
     const t = Math.min(Math.round(z), Math.max(Math.round(a), Math.round(sumT / n)))
     const bpm = Math.round(sumBpm / n)
     if (out.length && out[out.length - 1][0] === t) out[out.length - 1][1] = Math.round((out[out.length - 1][1] + bpm) / 2)
     else out.push([t, bpm])
   }
   for (const [t, bpm] of all) {
-    const b = Math.floor((t - a) / MINUTE_MS)
+    const b = Math.floor(t / stepMs)
     if (b !== bucket) {
       flush()
       bucket = b; sumT = t; sumBpm = bpm; n = 1
@@ -147,26 +160,26 @@ export function minuteHrSamples(samples, start, end) {
   return out
 }
 
-// Per-minute sample points across [from, to] at a constant measured average bpm (at least one point).
+// Synthetic per-minute points across [from, to] at a constant measured average bpm (at least one point).
 function spanPoints(from, to, bpm, into) {
   if (!(to >= from) || bpm < BPM_MIN || bpm > BPM_MAX) return
   if (to - from < MINUTE_MS) { into.push([Math.round((from + to) / 2), bpm]); return }
-  for (let t = from + MINUTE_MS / 2; t <= to && into.length < MAX_MINUTE_SAMPLES * 2; t += MINUTE_MS) into.push([Math.round(t), bpm])
+  for (let t = from + MINUTE_MS / 2; t <= to && into.length < MAX_HR_SAMPLES; t += MINUTE_MS) into.push([Math.round(t), bpm])
 }
 
 /**
- * Per-minute [ms, bpm] samples for a finished workout to write beside its Health Connect exercise
+ * Heart-rate [ms, bpm] samples for a finished workout to write beside its Health Connect exercise
  * session (#1370). Prefers real sensor samples (`rawSamples`, from the Wear OS watch or read from
- * Health Connect), else uses the sets' and rests' own measured readings at their timestamps, else
- * the session's own reading (`w.hr`, or the average of sets without timestamps). Empty when the
- * workout has no heart rate at all.
+ * Health Connect, bucketed into 5-second averages), else uses the sets' and rests' own measured
+ * readings at their timestamps, else the session's own reading (`w.hr`, or the average of sets
+ * without timestamps). Empty when the workout has no heart rate at all.
  */
 export function workoutHrSamples(w, rawSamples = null) {
   const start = Number(w?.start), end = Number(w?.end)
   if (!Number.isFinite(start) || !Number.isFinite(end) || !(start > 0) || !(end > start)) return []
   const rawList = Array.isArray(rawSamples) ? rawSamples : Array.isArray(rawSamples?.samples) ? rawSamples.samples : null
   if (rawList?.length) {
-    const real = minuteHrSamples(rawList, start, end)
+    const real = bucketHrSamples(rawList, start, end)
     if (real.length) return real
   }
   const items = tickedSets(w).filter(x => x.tick >= start - SLACK_MS && x.tick <= end + SLACK_MS)
@@ -188,7 +201,7 @@ export function workoutHrSamples(w, rawSamples = null) {
     }
   })
   if (pts.length) {
-    const fromSets = minuteHrSamples(pts, start, end)
+    const fromSets = bucketHrSamples(pts, start, end)
     if (fromSets.length) return fromSets
   }
   let session = sanitizeHr(w?.hr)
@@ -204,7 +217,7 @@ export function workoutHrSamples(w, rawSamples = null) {
   if (!session) return []
   if (end - start < MINUTE_MS) return [[Math.round((start + end) / 2), session.avg]]
   const out = []
-  for (let t = start; t <= end && out.length < MAX_MINUTE_SAMPLES; t += MINUTE_MS) out.push([Math.round(t), session.avg])
+  for (let t = start; t <= end && out.length < MAX_HR_SAMPLES; t += MINUTE_MS) out.push([Math.round(t), session.avg])
   return out
 }
 

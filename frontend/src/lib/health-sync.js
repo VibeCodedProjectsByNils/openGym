@@ -19,7 +19,7 @@
 //
 // The web build never gets here (MOBILE is a build-time flag).
 import { mergeHeartRate, mergeWeighIns, lacksHeartRate, mergeBodyComp } from './health-read.js'
-import { minuteHrSamples, cleanSamples, MAX_MINUTE_SAMPLES } from './heart-rate.js'
+import { bucketHrSamples, cleanSamples } from './heart-rate.js'
 import { mergeVitals } from './vitals.js'
 import { mergeHealthActivities } from './activities.js'
 import { isoOf } from './format.js'
@@ -129,8 +129,8 @@ export function syncHealth(S) {
   return running
 }
 
-// Keep at most this many workouts' cached per-minute HR samples in the local health file.
-export const HR_SAMPLES_MAX = 400
+// Keep at most this many workouts' cached 5-second HR samples in the local health file (~1–2 MB max).
+export const HR_SAMPLES_MAX = 150
 function trimHrSamples(map) {
   const entries = Object.entries(map || {})
   if (entries.length <= HR_SAMPLES_MAX) return map
@@ -149,8 +149,8 @@ function pruneHrSamples(map, gone) {
 }
 
 /**
- * Remembers per-minute [ms, bpm] heart rate samples measured for workout `wid` (e.g. from the
- * Wear OS watch) in this phone's health file, so Health Connect gets the real series beside the
+ * Remembers 5-second averaged [ms, bpm] heart rate samples measured for workout `wid` (e.g. from
+ * the Wear OS watch) in this phone's health file, so Health Connect gets the real series beside the
  * workout (#1370). A watch recording always beats one read back from Health Connect. Triggers a
  * Health Connect sync when writing is on and state is given.
  */
@@ -158,9 +158,7 @@ export async function recordWorkoutHrSamples(wid, samples, { src = 'watch', n = 
   if (!MOBILE || typeof wid !== 'string' || !wid) return false
   const clean = cleanSamples(samples)
   if (!clean.length) return false
-  const list = clean.length > MAX_MINUTE_SAMPLES
-    ? minuteHrSamples(clean, clean[0][0], Math.max(clean[clean.length - 1][0], clean[0][0] + 1))
-    : clean
+  const list = bucketHrSamples(clean, clean[0][0], Math.max(clean[clean.length - 1][0], clean[0][0] + 1))
   if (!list.length) return false
   const h = await loadHealth()
   const cur = h.hrSamples?.[wid]
@@ -198,7 +196,7 @@ async function syncOnce(S, h) {
   const allowed = await writeAllowed(p, h)
   h = allowed.h
   const gone = goneIds(S)
-  // Segments (the sets, #816) and per-minute heart rate (#1370) only for Health Connect.
+  // Segments (the sets, #816) and 5-second averaged heart rate (#1370) only for Health Connect.
   const plan = planSync(healthRecords(S, {
     nameOf, speedUnit: speedUnitOf(S),
     kcal: allowed.kcal, segments: p.platform === 'android',
@@ -450,15 +448,15 @@ async function readOnce(getState, force, now, applyFn) {
         const samples = Array.isArray(res?.samples) ? res.samples : []
         if (samples.length) {
           apply(s => mergeHeartRate(s, w.id, samples, src, now))
-          // Android Health Connect (#1370): keep the real per-minute samples for this workout so
+          // Android Health Connect (#1370): keep the 5-second averaged samples for this workout so
           // HealthWrite writes a HeartRateRecord over the exact session window beside the workout.
           if (p.platform !== 'ios') {
-            const mins = minuteHrSamples(samples, start, end)
-            if (mins.length) {
+            const series = bucketHrSamples(samples, start, end)
+            if (series.length) {
               const inSession = cleanSamples(samples).filter(([t]) => t >= start && t <= end).length
               const cur = addedHr[w.id] || cached?.hrSamples?.[w.id] || h.hrSamples?.[w.id]
-              if (cur?.src !== 'watch' && (!cur || !Array.isArray(cur.samples) || mins.length > cur.samples.length || inSession > (Number(cur.n) || 0))) {
-                addedHr[w.id] = { src, n: Math.max(inSession, mins.length), samples: mins, at: now }
+              if (cur?.src !== 'watch' && (!cur || !Array.isArray(cur.samples) || series.length > cur.samples.length || inSession > (Number(cur.n) || 0))) {
+                addedHr[w.id] = { src, n: Math.max(inSession, series.length), samples: series, at: now }
                 hrUpdated = true
               }
             }

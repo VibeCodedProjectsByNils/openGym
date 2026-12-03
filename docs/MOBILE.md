@@ -245,10 +245,10 @@ that.
   `src/lib/health-segments.js`, else weightlifting, with its reps, ending at the set's tick); a
   segment Health Connect refuses leaves the session without segments rather than unwritten.
   When the workout has heart-rate data (from the Wear OS watch, read back from Health Connect, or
-  recorded on sets/session) and `WRITE_HEART_RATE` is granted, a `HeartRateRecord` with per-minute
-  samples over the exact session start and end is written beside it (#1370) so downstream apps
-  (Samsung Health, Vitality, etc.) see heart rate linked to the workout; reading heart rate back
-  skips openGym's own records (`HealthRead.isOwn`) to avoid ping-pong.
+  recorded on sets/session) and `WRITE_HEART_RATE` is granted, a `HeartRateRecord` with 5-second
+  averaged samples over the exact session start and end is written beside it (#1370) so downstream
+  apps (Samsung Health, Vitality, etc.) see heart rate linked to the workout; reading heart rate
+  back skips openGym's own records (`HealthRead.isOwn`) to avoid ping-pong.
 - **Permissions.** The manifest declares `WRITE_EXERCISE`, `WRITE_WEIGHT`, optional
   `WRITE_ACTIVE_CALORIES_BURNED` (#724) and optional `WRITE_HEART_RATE` (#1370), and, since v1.4.3,
   `READ_HEART_RATE` and `READ_WEIGHT` (see "Reading back" below), and since v1.4.5 `READ_BODY_FAT`,

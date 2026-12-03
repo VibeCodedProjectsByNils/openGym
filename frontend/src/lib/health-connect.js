@@ -163,9 +163,10 @@ export function sessionRecord(w, { unit, nameOf, speedUnit, kg = null, segments 
     const seg = workoutSegments(w, customEx)
     if (seg.length) rec.segments = seg
   }
-  // Health Connect (Android, #1370): per-minute heart rate over the session's exact start and end,
-  // written as a HeartRateRecord beside the session so other apps (Samsung Health, Vitality...)
-  // see heart rate linked to the workout. Only when WRITE_HEART_RATE is granted, and not over 24 h.
+  // Health Connect (Android, #1370): 5-second averaged heart rate over the session's exact start
+  // and end, written as a HeartRateRecord beside the session so other apps (Samsung Health,
+  // Vitality...) see heart rate linked to the workout. Only when WRITE_HEART_RATE is granted, and
+  // not over 24 h.
   if (heartRate && !long) {
     const hr = workoutHrSamples(w, hrSamples)
     if (hr.length) rec.hr = hr

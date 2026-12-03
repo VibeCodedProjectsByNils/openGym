@@ -2,7 +2,7 @@
 // finished workout (hrFromSamples). Dense samples give each set its own reading; sparse ones only
 // the session; ticks that say nothing about when a set was done give nothing.
 import { describe, expect, it } from 'vitest'
-import { hrFromSamples, cleanSamples, minuteHrSamples, workoutHrSamples } from './heart-rate.js'
+import { hrFromSamples, cleanSamples, bucketHrSamples, workoutHrSamples, MAX_HR_SAMPLES } from './heart-rate.js'
 
 const T0 = Date.UTC(2026, 9, 15, 17, 0, 0)
 const s = sec => T0 + sec * 1000
@@ -82,30 +82,41 @@ describe('hrFromSamples', () => {
   })
 })
 
-describe('minuteHrSamples and workoutHrSamples (#1370)', () => {
-  it('preserves per-minute readings inside [start, end] and drops out-of-window or implausible ones', () => {
+describe('bucketHrSamples and workoutHrSamples (#1370)', () => {
+  it('preserves sparse readings inside [start, end] and drops out-of-window or implausible ones', () => {
     const raw = [[s(-60), 140], [s(0), 118], [s(60), 132], [s(120), 9], [s(180), 145], [s(660), 120]]
-    expect(minuteHrSamples(raw, s(0), s(600))).toEqual([[s(0), 118], [s(60), 132], [s(180), 145]])
-    expect(minuteHrSamples(raw, s(600), s(0))).toEqual([])
+    expect(bucketHrSamples(raw, s(0), s(600))).toEqual([[s(0), 118], [s(60), 132], [s(180), 145]])
+    expect(bucketHrSamples(raw, s(600), s(0))).toEqual([])
   })
 
-  it('averages dense 1 Hz watch readings into one sample per minute', () => {
-    // 0..59s at 120 bpm, 60..119s at 150 bpm, 120s at 130 bpm
-    const raw = dense(0, 120, x => (x < 60 ? 120 : x < 120 ? 150 : 130))
-    const mins = minuteHrSamples(raw, s(0), s(120))
-    expect(mins).toHaveLength(3)
-    expect(mins.map(p => p[1])).toEqual([120, 150, 130])
-    expect(mins.every(([t]) => t >= s(0) && t <= s(120))).toBe(true)
+  it('averages dense 1 Hz watch readings into one sample per 5 seconds, idempotently', () => {
+    // 0..4s at 120 bpm, 5..9s at 150 bpm, 10s at 130 bpm
+    const raw = dense(0, 10, x => (x < 5 ? 120 : x < 10 ? 150 : 130))
+    const buckets = bucketHrSamples(raw, s(0), s(10))
+    expect(buckets).toEqual([[s(2), 120], [s(7), 150], [s(10), 130]])
+    // Re-bucketing against a wider workout window (watch [from, to] vs phone [start, end]) does not merge buckets.
+    expect(bucketHrSamples(buckets, s(-3), s(60))).toEqual(buckets)
+  })
+
+  it('widens bucket size cleanly for very long sessions (24 h) so the full window fits within MAX_HR_SAMPLES', () => {
+    const spanSec = 24 * 3600
+    const raw = []
+    for (let x = 0; x <= spanSec; x += 5) raw.push([s(x), 110 + (x % 30)])
+    const out = bucketHrSamples(raw, s(0), s(spanSec))
+    expect(out.length).toBeGreaterThan(3000)
+    expect(out.length).toBeLessThanOrEqual(MAX_HR_SAMPLES)
+    expect(out[0][0]).toBeLessThan(s(60))
+    expect(out.at(-1)[0]).toBeGreaterThan(s(spanSec - 60))
   })
 
   it('prefers real cached samples over set and session averages', () => {
     const w = workout([set(100, { hr: { avg: 150, max: 160 } })], { hr: { avg: 135, max: 160, src: 'hc', n: 10 } })
-    const raw = [[s(0), 112], [s(60), 128], [s(120), 144]]
+    const raw = [[s(0), 112], [s(5), 128], [s(10), 144]]
     expect(workoutHrSamples(w, raw)).toEqual(raw)
     expect(workoutHrSamples(w, { src: 'watch', samples: raw })).toEqual(raw)
   })
 
-  it('reconstructs per-minute points from set and rest HR when raw samples are unavailable', () => {
+  it('reconstructs points from set and rest HR when raw samples are unavailable', () => {
     const w = workout([
       set(100, { hr: { avg: 152, max: 164 }, restHr: { avg: 118, max: 130 } }),
       set(280, { hr: { avg: 158, max: 170 }, restHr: { avg: 122, max: 135 } }),

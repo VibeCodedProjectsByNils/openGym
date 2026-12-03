@@ -129,6 +129,30 @@ public class HealthWriteTest {
     }
 
     @Test
+    public void denseHeartRateRecordsAllowUpTo4000SamplesAndChunkBySampleBudget() throws Exception {
+        long s0 = NOW - 6 * HOUR, s1 = NOW - HOUR;
+        JSONArray hr = new JSONArray();
+        for (int i = 0; i < 4500; i++) hr.put(new JSONArray().put(s0 + i * 4_000L).put(120 + (i % 40)));
+        HealthWrite.Batch one = build(false, true, session("w1", s0, s1).put("hr", hr));
+        assertEquals(2, one.records.size());
+        assertEquals(HealthWrite.MAX_HR_SAMPLES, ((HeartRateRecord) one.records.get(1)).getSamples().size());
+
+        // Three sessions with 2000 samples each (6000 total) split across chunks under a 4000-sample budget.
+        JSONArray hr2k = new JSONArray();
+        for (int i = 0; i < 2000; i++) hr2k.put(new JSONArray().put(s0 + i * 5_000L).put(130));
+        HealthWrite.Batch three = build(false, true,
+                session("a", s0, s1).put("hr", hr2k),
+                session("b", s0, s1).put("hr", hr2k),
+                session("c", s0, s1).put("hr", hr2k));
+        java.util.List<int[]> ranges = HealthWrite.chunks(three.records, 500, HealthWrite.CHUNK_HR_SAMPLES);
+        assertEquals(2, ranges.size());
+        assertEquals(0, ranges.get(0)[0]);
+        assertEquals(5, ranges.get(0)[1]); // a(ex+hr=2000), b(ex+hr=4000), c(ex=0)
+        assertEquals(5, ranges.get(1)[0]);
+        assertEquals(6, ranges.get(1)[1]); // c(hr=2000)
+    }
+
+    @Test
     public void caloriesOnlyWithThePermission() throws Exception {
         assertEquals(1, build(false, session("a", NOW - 2 * HOUR, NOW - HOUR).put("kcal", 320)).records.size());
     }

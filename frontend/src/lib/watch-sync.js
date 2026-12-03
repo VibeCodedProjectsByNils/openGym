@@ -890,7 +890,7 @@ function applyEach (events, getState, now = Date.now()) {
           appHandlers.patchSet({ wid: ev.wid, exId: ev.exId, entryIdx: ev.entryIdx, setIdx: ev.setIdx, ...(sidOk(ev.sid) ? { sid: ev.sid } : {}) }, fields)
         }
       } else if (ev.type === 'workoutHr') {
-        // Session heart rate and per-minute samples from the watch when a workout ends (#1370):
+        // Session heart rate and 5-second averaged samples from the watch when a workout ends (#1370):
         // applied to the running or saved workout and cached for Health Connect.
         const hr = sanitizeHr(ev.hr)
         const samples = cleanSamples(ev.samples)

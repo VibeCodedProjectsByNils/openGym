@@ -1049,14 +1049,14 @@ object WearStore {
         return xs.average().roundToInt() to xs.max()
     }
 
-    /** Sends the workout's session heart rate and per-minute samples to the phone (#1370). */
+    /** Sends the workout's session heart rate and 5-second averaged samples to the phone (#1370). */
     private fun sendWorkoutHr(wid: String?, end: Long) {
         val id = wid?.takeIf { it.isNotEmpty() } ?: return
         val xs = readings.filter { it.first <= end && it.second in 25..250 }
         if (xs.isEmpty()) return
         val from = xs.minOf { it.first }
         val to = xs.maxOf { it.first }
-        val samples = SessionCore.minuteHr(xs, from, to)
+        val samples = SessionCore.bucketHr(xs, from, to)
         if (samples.isEmpty()) return
         val avg = xs.map { it.second }.average().roundToInt()
         val max = xs.maxOf { it.second }

@@ -98,7 +98,7 @@ public class HealthConnectPlugin extends Plugin {
     private static final String WRITE_WEIGHT = "android.permission.health.WRITE_WEIGHT";
     // Optional (#724): the estimated active energy of each workout, written beside its session.
     private static final String WRITE_CALORIES = "android.permission.health.WRITE_ACTIVE_CALORIES_BURNED";
-    // Optional (#1370): per-minute heart rate over each workout's window, written beside its session.
+    // Optional (#1370): 5-second averaged heart rate over each workout's window, written beside its session.
     private static final String WRITE_HEART_RATE = "android.permission.health.WRITE_HEART_RATE";
     private static final String READ_HEART_RATE = "android.permission.health.READ_HEART_RATE";
     private static final String READ_WEIGHT = "android.permission.health.READ_WEIGHT";
@@ -254,8 +254,8 @@ public class HealthConnectPlugin extends Plugin {
                 // refuse is left out instead of failing the write of everything else.
                 HealthWrite.Batch batch = HealthWrite.build(sessions, weights, kcal, hr, version, version);
                 Set<String> failed = new HashSet<>();
-                for (int from = 0; from < batch.records.size(); from += CHUNK) {
-                    int to = Math.min(batch.records.size(), from + CHUNK);
+                for (int[] range : HealthWrite.chunks(batch.records, CHUNK, HealthWrite.CHUNK_HR_SAMPLES)) {
+                    int from = range[0], to = range[1];
                     List<Record> part = batch.records.subList(from, to);
                     try {
                         insert(part);
