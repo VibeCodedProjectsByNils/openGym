@@ -334,7 +334,7 @@ export function planSync({ sessions, weights }, written = {}, gone = null) {
           if (was.b === b) {
             next[rec.id] = was
           } else {
-            next[rec.id] = { k, h: was.h, hr: true, hrReal: true, b }
+            next[rec.id] = { k, h: b, hr: true, hrReal: true, b }
             into.push(withoutHr(rec))
           }
           continue

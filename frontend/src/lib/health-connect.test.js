@@ -340,6 +340,12 @@ describe('heart rate beside workouts (#1370)', () => {
     // Next sync with unchanged edited workout is a no-op.
     const p4 = planSync(healthRecords(edited, { nameOf, heartRate: true, hrSamples: {} }), p3.written)
     expect(p4.sessions).toEqual([])
+
+    // Restoring the original title alongside the original real samples still queues a write.
+    const p5 = planSync(healthRecords(S, { nameOf, heartRate: true, hrSamples: { w1: { src: 'watch', samples: real } } }), p4.written)
+    expect(p5.sessions).toHaveLength(1)
+    expect(p5.sessions[0].title).toBe('Push')
+    expect(p5.sessions[0].hr).toEqual(real)
   })
 
   it('AndroidManifest declares WRITE_HEART_RATE', () => {
