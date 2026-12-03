@@ -313,6 +313,35 @@ describe('heart rate beside workouts (#1370)', () => {
     expect(planSync(second, p1.written).sessions.map(s => s.id)).toEqual(['opengym-w-w1'])
   })
 
+  it('evicting cached hrSamples does not rewrite unchanged workouts or overwrite real HR on non-HR edits', () => {
+    const w = workout([strength], { hr: { avg: 132, max: 158, src: 'watch', n: 600 } })
+    const S = { unit: 'kg', workouts: [w], bodyweight: [] }
+    const real = [[at(18, 0), 118], [at(18, 0) + 5e3, 146], [at(18, 0) + 10e3, 158]]
+    const first = healthRecords(S, { nameOf, heartRate: true, hrSamples: { w1: { src: 'watch', samples: real } } })
+    const p1 = planSync(first, {})
+    expect(p1.sessions[0].hr).toEqual(real)
+    expect(p1.written['opengym-w-w1']).toMatchObject({ k: 'session', hr: true, hrReal: true })
+
+    // Cache entry evicted: sessionRecord falls back to synthetic averages, but planSync skips rewriting.
+    const afterEvict = healthRecords(S, { nameOf, heartRate: true, hrSamples: {} })
+    expect(afterEvict.sessions[0].hr).not.toEqual(real)
+    const p2 = planSync(afterEvict, p1.written)
+    expect(p2.sessions).toEqual([])
+    expect(p2.written['opengym-w-w1']).toEqual(p1.written['opengym-w-w1'])
+
+    // Editing a non-HR field after eviction syncs the updated session WITHOUT synthetic hr.
+    const edited = { unit: 'kg', workouts: [{ ...w, name: 'Push (edited)' }], bodyweight: [] }
+    const p3 = planSync(healthRecords(edited, { nameOf, heartRate: true, hrSamples: {} }), p2.written)
+    expect(p3.sessions).toHaveLength(1)
+    expect(p3.sessions[0].title).toBe('Push (edited)')
+    expect(p3.sessions[0]).not.toHaveProperty('hr')
+    expect(p3.written['opengym-w-w1']).toMatchObject({ k: 'session', hr: true, hrReal: true })
+
+    // Next sync with unchanged edited workout is a no-op.
+    const p4 = planSync(healthRecords(edited, { nameOf, heartRate: true, hrSamples: {} }), p3.written)
+    expect(p4.sessions).toEqual([])
+  })
+
   it('AndroidManifest declares WRITE_HEART_RATE', () => {
     const manifest = readFileSync(new URL('../../android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8')
     expect(manifest).toMatch(/android\.permission\.health\.WRITE_HEART_RATE/)

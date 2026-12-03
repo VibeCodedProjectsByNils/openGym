@@ -12,7 +12,7 @@ import { readingsOf, readingAt, cleanTime } from './weigh-ins.js'
 import { EXIDX } from './exercises.js'
 import { activeKcal, bodyKgFor } from './active-energy.js'
 import { workoutSegments } from './health-segments.js'
-import { workoutHrSamples } from './heart-rate.js'
+import { bucketHrSamples, workoutHrSamples } from './heart-rate.js'
 import { getVersion } from './i18n-core.js'
 
 const LB_PER_KG = 2.2046226218
@@ -168,8 +168,13 @@ export function sessionRecord(w, { unit, nameOf, speedUnit, kg = null, segments 
   // Vitality...) see heart rate linked to the workout. Only when WRITE_HEART_RATE is granted, and
   // not over 24 h.
   if (heartRate && !long) {
-    const hr = workoutHrSamples(w, hrSamples)
-    if (hr.length) rec.hr = hr
+    const rawList = Array.isArray(hrSamples) ? hrSamples : Array.isArray(hrSamples?.samples) ? hrSamples.samples : null
+    const real = rawList?.length ? bucketHrSamples(rawList, start, end) : []
+    const hr = real.length ? real : workoutHrSamples(w, null)
+    if (hr.length) {
+      rec.hr = hr
+      if (real.length) realHrRecs.add(rec)
+    }
   }
   return rec
 }
@@ -235,13 +240,25 @@ export function healthRecords(S, { nameOf, speedUnit, kcal = false, segments = f
 // (the plugin gets a copy), so its fingerprint holds as long as it does.
 const kept = new WeakMap()
 const keys = new WeakMap()
+const baseKeys = new WeakMap()
+const realHrRecs = new WeakSet()
 const KEPT_BY = ['unit', 'nameOf', 'speedUnit', 'kcal', 'segments', 'heartRate', 'customEx', 'bw', 'i18n', 'dec']
+const withoutHr = rec => {
+  if (!rec || !('hr' in rec)) return rec
+  const { hr: _hr, ...plain } = rec
+  return plain
+}
 function keptSession(S, w, o, hrSample, now) {
   const was = kept.get(w)
   if (was && was.hrSample === hrSample && KEPT_BY.every(k => was.o[k] === o[k])) return was.rec
   const rec = sessionRecord(w, { ...o, kg: o.kcal ? bodyKgFor(S, w) : null, hrSamples: hrSample, now })
   // One left out may be ahead of the clock, and written once its time comes: never kept.
-  if (rec) { kept.set(w, { rec, o, hrSample }); keys.set(rec, recordKey(rec)) }
+  if (rec) {
+    kept.set(w, { rec, o, hrSample })
+    const h = recordKey(rec)
+    keys.set(rec, h)
+    baseKeys.set(rec, rec.hr ? recordKey(withoutHr(rec)) : h)
+  }
   return rec
 }
 
@@ -306,8 +323,29 @@ export function planSync({ sessions, weights }, written = {}, gone = null) {
     for (const rec of list) {
       if (next[rec.id]) continue   // two workouts with one id: the first is the one written
       const h = keys.get(rec) ?? recordKey(rec)
+      const was = written[rec.id]
+      if (k === 'session') {
+        const hasHr = Boolean(rec.hr?.length)
+        const realHr = hasHr && realHrRecs.has(rec)
+        const b = hasHr ? (baseKeys.get(rec) ?? recordKey(withoutHr(rec))) : h
+        if (was?.hrReal && !realHr) {
+          // Real HR samples were exported earlier and since evicted from the bounded cache (or HR
+          // permission is off): do not replace exported measurements with synthetic fallback averages.
+          if (was.b === b) {
+            next[rec.id] = was
+          } else {
+            next[rec.id] = { k, h: was.h, hr: true, hrReal: true, b }
+            into.push(withoutHr(rec))
+          }
+          continue
+        }
+        const hr = hasHr || Boolean(was?.hr)
+        next[rec.id] = realHr ? { k, h, hr: true, hrReal: true, b } : hr ? { k, h, hr: true } : { k, h }
+        if (was?.h !== h) into.push(rec)
+        continue
+      }
       next[rec.id] = { k, h }
-      if (written[rec.id]?.h !== h) into.push(rec)
+      if (was?.h !== h) into.push(rec)
     }
   }
   take(sessions, 'session', out.sessions)

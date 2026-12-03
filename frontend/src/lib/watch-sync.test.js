@@ -393,6 +393,37 @@ describe('session heart rate from the watch (#1370)', () => {
     expect(s.workouts[0].hr.avg).toBe(140)
     expect(stamp).toHaveBeenCalledTimes(1)
   })
+
+  it('patchWorkoutHrIn recomputes saved workout HR from in-interval samples when late readings extend past w.end', async () => {
+    const { patchWorkoutHrIn, endedFor } = await import('./watch-sync.js')
+    const stamp = vi.fn()
+    const t0 = 1_700_000_000_000
+    const end = t0 + 30 * 60e3
+    // 30 min at 150 bpm inside the workout, plus 10 min at 90 bpm after the phone saved it.
+    const samples = []
+    for (let s = 0; s < 30 * 60; s += 5) samples.push([t0 + s * 1000, 150])
+    for (let s = 30 * 60 + 5; s <= 40 * 60; s += 5) samples.push([t0 + s * 1000, 90])
+    const s = { active: null, workouts: [{ id: 'w1', start: t0, end, entries: [] }] }
+    expect(patchWorkoutHrIn(s, 'w1', { avg: 135, max: 150, n: 2400 }, stamp, samples)).toBe(true)
+    expect(s.workouts[0].hr).toEqual({ avg: 150, max: 150, src: 'watch', n: 360 })
+    expect(stamp).toHaveBeenCalledTimes(1)
+
+    // When all samples lie inside [start, end], the watch's exact raw aggregate is preserved.
+    const s2 = { active: null, workouts: [{ id: 'w2', start: t0, end, entries: [] }] }
+    expect(patchWorkoutHrIn(s2, 'w2', { avg: 148, max: 175, n: 1800 }, stamp, [[t0, 145], [end, 151]])).toBe(true)
+    expect(s2.workouts[0].hr).toEqual({ avg: 148, max: 175, src: 'watch', n: 1800 })
+
+    // Samples strictly outside [start, end] do not pollute w.hr.
+    const s3 = { active: null, workouts: [{ id: 'w3', start: t0, end, entries: [] }] }
+    expect(patchWorkoutHrIn(s3, 'w3', { avg: 90, max: 95, n: 60 }, stamp, [[end + 60e3, 90], [end + 120e3, 95]])).toBe(false)
+    expect(s3.workouts[0].hr).toBeUndefined()
+
+    // endedFor exposes the most recent saved workout end timestamps for snapshots.
+    const recent = Array.from({ length: 7 }, (_, i) => ({ id: 'w' + i, end: t0 + (i + 1) * 1000 }))
+    expect(endedFor({ workouts: recent })).toEqual({
+      w6: t0 + 7000, w5: t0 + 6000, w4: t0 + 5000, w3: t0 + 4000, w2: t0 + 3000,
+    })
+  })
 })
 
 describe('routines on the watch, by folder', () => {

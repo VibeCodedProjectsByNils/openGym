@@ -54,14 +54,23 @@ async function mirrorOn(on) {
 // The file's content, read once and then kept here: a save while it is off (the usual case) must
 // not cost a file read, and every change to it goes through saveHealth anyway.
 let cached = null
+let loading = null
+let saving = Promise.resolve()
 export async function loadHealth() {
   if (cached) return cached
-  const f = await readJsonFile(HEALTH_FILE)
-  const map = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
-  cached = f && typeof f === 'object' ? { ...OFF, ...f, written: map(f.written), hrSamples: map(f.hrSamples), seen: map(f.seen), hrTried: map(f.hrTried), body: map(f.body), vitals: map(f.vitals) } : { ...OFF }
-  return cached
+  // Overlapping cold calls share one read; a write made while the read is pending keeps its newer state.
+  loading ||= readJsonFile(HEALTH_FILE).then(f => {
+    const map = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
+    cached ||= (f && typeof f === 'object' ? { ...OFF, ...f, written: map(f.written), hrSamples: map(f.hrSamples), seen: map(f.seen), hrTried: map(f.hrTried), body: map(f.body), vitals: map(f.vitals) } : { ...OFF })
+    return cached
+  }).finally(() => { loading = null })
+  return loading
 }
-const saveHealth = h => { cached = h; return writeJsonFile(HEALTH_FILE, h) }
+const saveHealth = h => {
+  cached = h
+  saving = saving.catch(() => {}).then(() => writeJsonFile(HEALTH_FILE, h))
+  return saving
+}
 // Merges onto the newest in-memory copy so concurrent write and read passes do not clobber each other.
 const patchHealth = patch => saveHealth({ ...(cached || OFF), ...patch })
 
@@ -161,7 +170,7 @@ export async function recordWorkoutHrSamples(wid, samples, { src = 'watch', n = 
   const list = bucketHrSamples(clean, clean[0][0], Math.max(clean[clean.length - 1][0], clean[0][0] + 1))
   if (!list.length) return false
   const h = await loadHealth()
-  const cur = h.hrSamples?.[wid]
+  const cur = (cached || h).hrSamples?.[wid]
   const count = Math.max(Number(n) || 0, list.length)
   if (cur?.src === 'watch' && src !== 'watch') return false
   if (cur && cur.src === src && Array.isArray(cur.samples) && cur.samples.length >= list.length && (Number(cur.n) || 0) >= count) return false
@@ -170,6 +179,13 @@ export async function recordWorkoutHrSamples(wid, samples, { src = 'watch', n = 
   const state = typeof S === 'function' ? S() : S
   if (cached?.on && state) syncHealth(state).catch(() => {})
   return true
+}
+
+// Sessions that had a companion HeartRateRecord exported go along as `hr`, so Android Health
+// Connect can report them in `left` if WRITE_HEART_RATE was later revoked (#1370).
+const removeArgs = (ids, written) => {
+  const hr = ids.sessions.filter(id => written?.[id]?.hr)
+  return hr.length ? { ...ids, hr } : ids
 }
 
 // Optional write permissions asked once for phones that turned Health on before they existed:
@@ -182,11 +198,13 @@ async function writeAllowed(p, h) {
   if (!askKcal && !askHr) return { kcal: st?.calories === true, hr: p.platform !== 'ios' && st?.heartRate === true, h }
   const write = [...(askKcal ? ['calories'] : []), ...(askHr ? ['heartRate'] : [])]
   const res = await p.HC.requestPermissions({ read: [], write }).catch(() => null)
-  await patchHealth({ ...(askKcal ? { kcalAsked: true } : {}), ...(askHr ? { hrAsked: true } : {}) })
+  // Persist the one-time asked flags only after a completed permission response (including denial),
+  // not when the request itself rejected, so later syncs can retry.
+  if (res) await patchHealth({ ...(askKcal ? { kcalAsked: true } : {}), ...(askHr ? { hrAsked: true } : {}) })
   return {
     kcal: askKcal ? res?.calories === true : st?.calories === true,
     hr: p.platform !== 'ios' && (askHr ? res?.heartRate === true : st?.heartRate === true),
-    h: cached,
+    h: cached || h,
   }
 }
 
@@ -232,8 +250,9 @@ async function syncOnce(S, h) {
     let written = plan.written
     if (plan.remove.sessions.length || plan.remove.weights.length) {
       // Apple Health answers what it could not take out (`left`: one the watch saved that the
-      // phone may not delete): kept as written, so the next sync tries again.
-      const res = await p.HC.remove(plan.remove)
+      // phone may not delete); Android Health Connect answers sessions whose companion HR record
+      // could not be removed without WRITE_HEART_RATE: kept as written, so the next sync tries again.
+      const res = await p.HC.remove(removeArgs(plan.remove, h.written))
       const left = Array.isArray(res?.left) ? res.left : []
       if (left.length) written = { ...written, ...Object.fromEntries(left.filter(id => h.written[id]).map(id => [id, h.written[id]])) }
     }
@@ -288,7 +307,13 @@ export async function disableHealth({ removeWritten = false } = {}) {
     if (ids.sessions.length || ids.weights.length) {
       const p = await plugin()
       if (!p) throw new Error('unavailable')
-      await p.HC.remove(ids)
+      const res = await p.HC.remove(removeArgs(ids, h.written))
+      const left = Array.isArray(res?.left) ? res.left.filter(id => h.written[id]) : []
+      if (left.length) {
+        await patchHealth({ written: Object.fromEntries(left.map(id => [id, h.written[id]])) })
+        told(cached)
+        throw Object.assign(new Error('incomplete'), { code: 'permission', left })
+      }
     }
   }
   await patchHealth({ on: false, error: null, ...(removeWritten ? { written: {} } : {}) })

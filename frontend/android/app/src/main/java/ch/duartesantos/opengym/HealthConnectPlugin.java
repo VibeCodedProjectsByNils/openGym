@@ -74,7 +74,7 @@ import org.json.JSONException;
  *   await HC.status();              // { status: 'available' | 'update' | 'missing' | 'unsupported', granted }
  *   await HC.requestPermissions();  // { granted, calories } (calories optional, #724)
  *   await HC.write({ sessions: [...], weights: [...] });
- *   await HC.remove({ sessions: [ids], weights: [ids] });
+ *   await HC.remove({ sessions: [ids], weights: [ids], hr?: [ids] }); // { left: [ids] }
  *   await HC.openSettings();        // Health Connect's data screen, or its store page
  *
  * Reading back (v1.4.3), each only after the user turned it on and granted that one permission:
@@ -301,15 +301,23 @@ public class HealthConnectPlugin extends Plugin {
         }
         JSArray sessions = call.getArray("sessions", new JSArray());
         JSArray weights = call.getArray("weights", new JSArray());
+        JSArray hr = call.getArray("hr", null);
         worker.execute(() -> {
             try {
-                delete(ExerciseSessionRecord.class, ids(sessions));
+                List<String> sessionIds = ids(sessions);
+                List<String> weightIds = ids(weights);
+                List<String> hrIds = hr != null ? ids(hr) : Collections.emptyList();
+                delete(ExerciseSessionRecord.class, sessionIds);
                 Set<String> got = granted();
-                // A session's calories and heart rate go with it; without the permission there are none of ours.
-                if (got.contains(WRITE_CALORIES)) delete(ActiveCaloriesBurnedRecord.class, suffixedIds(sessions, "-kcal"));
-                if (got.contains(WRITE_HEART_RATE)) delete(HeartRateRecord.class, suffixedIds(sessions, "-hr"));
-                delete(WeightRecord.class, ids(weights));
-                call.resolve();
+                // A session's calories and heart rate go with it; deletion needs the same write
+                // permission, so sessions with exported HR stay in `left` until WRITE_HEART_RATE is granted.
+                if (got.contains(WRITE_CALORIES)) delete(ActiveCaloriesBurnedRecord.class, suffixedIds(sessionIds, "-kcal"));
+                HealthWrite.HrRemoval hrRemoval = HealthWrite.planHrRemoval(sessionIds, hrIds, got.contains(WRITE_HEART_RATE));
+                if (!hrRemoval.delete.isEmpty()) delete(HeartRateRecord.class, hrRemoval.delete);
+                delete(WeightRecord.class, weightIds);
+                JSObject out = new JSObject();
+                out.put("left", new JSArray(hrRemoval.left));
+                call.resolve(out);
             } catch (SecurityException e) {
                 call.reject(e.getMessage(), "permission");
             } catch (Throwable e) {
@@ -675,9 +683,9 @@ public class HealthConnectPlugin extends Plugin {
     }
 
     // The client id of a session's companion record: the session's own, plus "-kcal" or "-hr".
-    private static List<String> suffixedIds(JSArray sessions, String suffix) throws JSONException {
-        List<String> out = new ArrayList<>();
-        for (String id : ids(sessions)) out.add(id + suffix);
+    private static List<String> suffixedIds(List<String> sessionIds, String suffix) {
+        List<String> out = new ArrayList<>(sessionIds.size());
+        for (String id : sessionIds) out.add(id + suffix);
         return out;
     }
 }

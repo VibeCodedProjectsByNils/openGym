@@ -153,6 +153,32 @@ public class HealthWriteTest {
     }
 
     @Test
+    public void hrRemovalDeletesWithPermissionAndPreservesPendingWithoutPermission() {
+        HealthWrite.HrRemoval granted = HealthWrite.planHrRemoval(
+                Arrays.asList("opengym-w-1", "opengym-w-2"),
+                Arrays.asList("opengym-w-1", "opengym-w-3"),
+                true);
+        assertEquals(Arrays.asList("opengym-w-1-hr", "opengym-w-2-hr", "opengym-w-3-hr"), granted.delete);
+        assertTrue(granted.left.isEmpty());
+
+        // Permission revoked after export: HR deletion cannot run and stays pending in `left`.
+        HealthWrite.HrRemoval revoked = HealthWrite.planHrRemoval(
+                Arrays.asList("opengym-w-1", "opengym-w-2"),
+                Arrays.asList("opengym-w-1"),
+                false);
+        assertTrue(revoked.delete.isEmpty());
+        assertEquals(Arrays.asList("opengym-w-1"), revoked.left);
+
+        // Sessions that never exported HR are not marked left when permission is absent.
+        HealthWrite.HrRemoval noneExported = HealthWrite.planHrRemoval(
+                Arrays.asList("opengym-w-2"),
+                java.util.Collections.emptyList(),
+                false);
+        assertTrue(noneExported.delete.isEmpty());
+        assertTrue(noneExported.left.isEmpty());
+    }
+
+    @Test
     public void caloriesOnlyWithThePermission() throws Exception {
         assertEquals(1, build(false, session("a", NOW - 2 * HOUR, NOW - HOUR).put("kcal", 320)).records.size());
     }

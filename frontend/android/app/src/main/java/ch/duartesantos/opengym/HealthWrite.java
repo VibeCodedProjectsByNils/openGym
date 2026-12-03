@@ -14,7 +14,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -74,6 +76,29 @@ final class HealthWrite {
             }
             out.add(new int[] { from, to });
             from = to;
+        }
+        return out;
+    }
+
+    /** Companion heart-rate deletions to execute now (`delete`) and session IDs still pending (`left`). */
+    static final class HrRemoval {
+        final List<String> delete = new ArrayList<>();
+        final List<String> left = new ArrayList<>();
+    }
+
+    /**
+     * Plans companion HeartRateRecord deletion for a remove() call (#1370). Deletion requires
+     * WRITE_HEART_RATE; when that permission is absent, sessions known to have exported HR stay in
+     * `left` so the caller preserves them for retry once permission is re-granted.
+     */
+    static HrRemoval planHrRemoval(List<String> sessionIds, List<String> hrIds, boolean hasWriteHr) {
+        HrRemoval out = new HrRemoval();
+        Set<String> seen = new HashSet<>();
+        if (hasWriteHr) {
+            if (sessionIds != null) for (String id : sessionIds) if (id != null && !id.isEmpty() && seen.add(id)) out.delete.add(id + "-hr");
+            if (hrIds != null) for (String id : hrIds) if (id != null && !id.isEmpty() && seen.add(id)) out.delete.add(id + "-hr");
+        } else if (hrIds != null) {
+            for (String id : hrIds) if (id != null && !id.isEmpty() && seen.add(id)) out.left.add(id);
         }
         return out;
     }
